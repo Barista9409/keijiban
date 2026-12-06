@@ -61,22 +61,6 @@ class BoardWidgetProvider : AppWidgetProvider() {
                     Widgets.renderAsync(context, intArrayOf(widgetId), goAsync())
                 }
             }
-            ACTION_HTML_OP -> {
-                // ◀ ▶：タブを切り替えて描き直す（ビューアを開いたときも同じ状態になる）
-                val itemId = intent.getStringExtra(EXTRA_ITEM_ID) ?: return
-                val inputs = intent.getIntArrayExtra(EXTRA_INPUTS) ?: return
-                Store.get(context).updateItem(itemId) { it.copy(viewState = HtmlRenderer.modifyState(it.viewState, inputs, null)) }
-                val ids = Widgets.idsShowing(context, itemId)
-                Widgets.renderAsync(context, ids, goAsync())
-            }
-            ACTION_HTML_TAP -> {
-                // 帯の升目をタップした：ページの中のその場所を押して描き直す
-                val widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-                val strip = intent.getIntExtra(EXTRA_STRIP, -1)
-                val col = intent.getIntExtra(EXTRA_COL, -1)
-                if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID || strip < 0 || col < 0) return
-                Widgets.tapAsync(context, widgetId, strip, col, goAsync())
-            }
             else -> super.onReceive(context, intent)
         }
     }
@@ -84,11 +68,6 @@ class BoardWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_PINNED = "io.github.barista9409.keijiban.action.PINNED"
         const val EXTRA_ITEM_ID = "itemId"
-        const val ACTION_HTML_OP = "io.github.barista9409.keijiban.action.HTML_OP"
-        const val EXTRA_INPUTS = "inputs"
-        const val ACTION_HTML_TAP = "io.github.barista9409.keijiban.action.HTML_TAP"
-        const val EXTRA_STRIP = "strip"
-        const val EXTRA_COL = "col"
     }
 }
 
@@ -98,7 +77,7 @@ object Widgets {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mutex = Mutex()
 
-    /** 帯 1 本の升目の数（横）。widget_strip.xml の strip_cell_0〜7 と合わせる */
+    /** 帯の高さ＝幅 ÷ この数 */
     const val STRIP_COLS = 8
 
     fun allIds(context: Context): IntArray =
@@ -134,42 +113,6 @@ object Widgets {
     private enum class Scroll {
         /** ビューアで最後に見ていた所（「最後に見ていた所から」がオフなら先頭） */
         ANCHOR,
-        /** 今の位置のまま */
-        KEEP,
-    }
-
-    /** 帯の升目のタップ：ページのその場所を押し、状態が変わったら描き直す */
-    fun tapAsync(context: Context, widgetId: Int, strip: Int, col: Int, pending: android.content.BroadcastReceiver.PendingResult?) {
-        val app = context.applicationContext
-        scope.launch {
-            try {
-                mutex.withLock {
-                    val store = Store.get(app)
-                    val config = store.current().widget(widgetId) ?: return@withLock
-                    val item = store.current().item(config.itemId) ?: return@withLock
-                    val meta = StripStore.meta(app, widgetId) ?: return@withLock
-                    if (item.type != DocType.HTML || meta.itemId != item.id || meta.fileName != item.fileName) return@withLock
-                    val cellW = meta.width.toFloat() / STRIP_COLS
-                    val tap = HtmlRenderer.Tap(
-                        x = (col + 0.5f) * cellW * meta.cssPerPx,
-                        y = (strip + 0.5f) * meta.stripH * meta.cssPerPx,
-                        cellW = cellW * meta.cssPerPx,
-                        cellH = meta.stripH * meta.cssPerPx,
-                    )
-                    val result = renderHtml(app, widgetId, config, item, Scroll.KEEP, tap) ?: return@withLock
-                    val next = result.newState
-                    if (next != null && next != item.viewState) {
-                        store.updateItem(item.id) { it.copy(viewState = next) }
-                        // 同じ掲示物を貼っているほかのウィジェットも新しい状態で描く
-                        idsShowing(app, item.id).filter { it != widgetId }.forEach { renderNow(app, it, Scroll.KEEP) }
-                    }
-                }
-            } catch (e: Throwable) {
-                Log.w(TAG, "tap failed", e)
-            } finally {
-                pending?.finish()
-            }
-        }
     }
 
     private suspend fun renderNow(context: Context, widgetId: Int, scroll: Scroll) {
@@ -182,7 +125,7 @@ object Widgets {
             return
         }
         try {
-            if (item.type == DocType.HTML) renderHtml(context, widgetId, config, item, scroll, null)
+            if (item.type == DocType.HTML) renderHtml(context, widgetId, config, item, scroll)
             else renderDocument(context, widgetId, config, item)
         } catch (e: Throwable) {
             Log.w(TAG, "render failed", e)
@@ -254,10 +197,11 @@ object Widgets {
 
     /**
      * HTML：ページ全体を横長の帯に切って、スクロールできるリストに並べる。
-     * 帯の高さは ImageView が幅から決めるので、ホームアプリが知らせる大きさが実物と違っても、形はゆがまない
+     * 帯の高さは ImageView が幅から決めるので、ホームアプリが知らせる大きさが実物と違っても、形はゆがまない。
+     * 指でスクロールでき、タップするとビューアで開く
      */
     private suspend fun renderHtml(
-        context: Context, widgetId: Int, config: WidgetConfig, item: Item, scroll: Scroll, tap: HtmlRenderer.Tap?,
+        context: Context, widgetId: Int, config: WidgetConfig, item: Item, scroll: Scroll,
     ): HtmlRenderer.LongResult? {
         val manager = AppWidgetManager.getInstance(context)
         val dm = context.resources.displayMetrics
@@ -267,23 +211,18 @@ object Widgets {
         val dir = StripStore.newDir(context, widgetId)
         val result = HtmlRenderer.renderLong(
             context, item, Store.get(context).fileOf(item), w, stripH,
-            scale = config.textSize.scale, followViewer = config.followViewer, dir = dir, tap = tap,
+            scale = config.textSize.scale, followViewer = config.followViewer, dir = dir,
         )
         if (result == null) {
             dir.deleteRecursively()
-            if (tap == null) showFailure(context, widgetId, item)
+            showFailure(context, widgetId, item)
             return null
-        }
-        if (!result.changed) {
-            dir.deleteRecursively()
-            return result
         }
         StripStore.commit(
             context, widgetId,
             StripStore.Meta(dir.name, result.strips, result.stripH, result.width, result.cssPerPx, item.id, item.fileName),
         )
 
-        val interactive = config.showControls
         val views = RemoteViews(context.packageName, if (rounded(config)) R.layout.widget_html_rounded else R.layout.widget_html)
         val service = Intent(context, StripService::class.java)
             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
@@ -291,32 +230,16 @@ object Widgets {
         @Suppress("DEPRECATION")
         views.setRemoteAdapter(R.id.html_list, service)
         views.setEmptyView(R.id.html_list, R.id.html_empty)
-        // 升目のタップ：操作するならページのその場所を押す、しないならビューアを開く
+        // どこをタップしてもビューアで開く（リストの項目のタップは、この共通の intent で受ける）
         views.setPendingIntentTemplate(
             R.id.html_list,
-            if (interactive) {
-                PendingIntent.getBroadcast(
-                    context, 0,
-                    Intent(context, BoardWidgetProvider::class.java)
-                        .setAction(BoardWidgetProvider.ACTION_HTML_TAP)
-                        .setData(Uri.parse("keijiban://tap/$widgetId"))
-                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-                )
-            } else {
-                PendingIntent.getActivity(
-                    context, 300_000 + widgetId,
-                    ViewerActivity.intent(context, item.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-                )
-            },
+            PendingIntent.getActivity(
+                context, 300_000 + widgetId,
+                ViewerActivity.intent(context, item.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            ),
         )
-        if (interactive) bindControls(context, views, widgetId, item, result.info)
-        val position = when {
-            result.jumpStrip != null -> result.jumpStrip
-            scroll == Scroll.ANCHOR -> result.anchorStrip
-            else -> null
-        }
+        val position: Int? = if (scroll == Scroll.ANCHOR) result.anchorStrip else null
         if (position != null) views.setScrollPosition(R.id.html_list, position)
         manager.updateAppWidget(widgetId, views)
         manager.notifyAppWidgetViewDataChanged(widgetId, R.id.html_list)
@@ -330,34 +253,6 @@ object Widgets {
         }
         StripStore.cleanup(context, widgetId)
         return result
-    }
-
-    /** 操作ボタン：◀ タブ ▶ と「開く」 */
-    private fun bindControls(context: Context, views: RemoteViews, widgetId: Int, item: Item, info: HtmlRenderer.PageInfo?) {
-        views.setViewVisibility(R.id.widget_bar, View.VISIBLE)
-        views.setOnClickPendingIntent(R.id.bar_open, viewerIntent(context, widgetId, item.id, 0))
-        val tabs = info?.tabs.orEmpty()
-        val cur = info?.currentTab ?: -1
-        val hasTabs = tabs.size >= 2
-        for (id in intArrayOf(R.id.bar_prev, R.id.bar_next)) views.setViewVisibility(id, if (hasTabs) View.VISIBLE else View.INVISIBLE)
-        views.setTextViewText(R.id.bar_tab, if (hasTabs && cur >= 0) tabs[cur].first else item.title)
-        views.setOnClickPendingIntent(R.id.bar_tab, viewerIntent(context, widgetId, item.id, 0))
-        if (hasTabs) {
-            val prev = if (cur <= 0) tabs.lastIndex else cur - 1
-            val next = if (cur < 0 || cur >= tabs.lastIndex) 0 else cur + 1
-            views.setOnClickPendingIntent(R.id.bar_prev, opIntent(context, widgetId, item.id, 1, tabs[prev].second))
-            views.setOnClickPendingIntent(R.id.bar_next, opIntent(context, widgetId, item.id, 2, tabs[next].second))
-        }
-    }
-
-    private fun opIntent(context: Context, widgetId: Int, itemId: String, code: Int, inputs: IntArray): PendingIntent {
-        val intent = Intent(context, BoardWidgetProvider::class.java)
-            .setAction(BoardWidgetProvider.ACTION_HTML_OP)
-            .setData(Uri.parse("keijiban://op/$widgetId/$code"))
-            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-            .putExtra(BoardWidgetProvider.EXTRA_ITEM_ID, itemId)
-            .putExtra(BoardWidgetProvider.EXTRA_INPUTS, inputs)
-        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     // ---------- 大きさ ----------

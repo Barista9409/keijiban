@@ -191,18 +191,6 @@ object HtmlRenderer {
 })($s, '$mode')"""
     }
 
-    /** ウィジェットのボタンで状態を変える。inputs=新しい選択（タブを変えたときは位置を先頭に戻す）、dy=動かした量 */
-    fun modifyState(state: String?, inputs: IntArray?, dy: Int?): String {
-        val o = try { JSONObject(state ?: "{}") } catch (e: Exception) { JSONObject() }
-        if (inputs != null) {
-            o.put("i", org.json.JSONArray(inputs.toList()))
-            o.remove("a"); o.remove("o")
-            o.put("dy", 0)
-        }
-        if (dy != null) o.put("dy", dy)
-        return o.toString()
-    }
-
     /** restoreJs の戻り値 */
     data class PageInfo(
         val y: Int,
@@ -255,23 +243,6 @@ object HtmlRenderer {
         }
     }
 
-    /**
-     * タップ後に取った状態を、今の状態に重ねる。
-     * 「最後に見ていた所から」なら位置も新しいものにする（▲▼ のずれは位置に含まれるので 0 に戻す）。
-     * 「ページの先頭から」なら位置（▲▼ のずれ）はそのまま
-     */
-    fun mergeTapState(old: String?, captured: String, followViewer: Boolean): String {
-        val o = try { JSONObject(old ?: "{}") } catch (e: Exception) { JSONObject() }
-        val c = JSONObject(captured)
-        o.put("i", c.opt("i")); o.put("d", c.opt("d"))
-        if (followViewer) {
-            if (c.isNull("a")) o.remove("a") else o.put("a", c.get("a"))
-            o.put("o", c.optDouble("o", 0.0))
-            o.put("dy", 0)
-        }
-        return o.toString()
-    }
-
     // ---------- ウィジェット用の縦長の絵（スクロールできるリスト） ----------
 
     /** 固定の見出し（sticky）をふつうの位置に戻す。縦長の 1 枚絵では、固定すると途中に重なって写るため */
@@ -293,55 +264,21 @@ object HtmlRenderer {
 })()"""
 
     /**
-     * 縦長の絵の上の 1 点（CSS px）を押す JavaScript。cw×ch はタップ 1 升の大きさ。
-     * 升の中で中心にいちばん近い押せる要素を押す。戻り値 JSON：r=ok/none/link、j=ページ内リンクの飛び先（CSS px、なければ -1）
-     */
-    fun tapAtJs(x: Float, y: Float, cw: Float, ch: Float): String = """
-(function(x,y,cw,ch){
-  var sel='a[href],button,label,summary,input,select,[onclick],[role=button],[role=tab],[tabindex]';
-  var best=null, bd=1e9;
-  for(var i=-2;i<=2;i++) for(var j=-2;j<=2;j++){
-    var el=document.elementFromPoint(x+i*cw/5, y+j*ch/5); if(!el) continue;
-    var c=el.closest(sel); if(!c) continue;
-    var d=i*i+j*j; if(d<bd){ bd=d; best=c; }
-  }
-  var jump=-1;
-  if(best && best.tagName=='A'){
-    var h=best.getAttribute('href')||'';
-    if(h.charAt(0)!='#') return JSON.stringify({r:'link',j:-1});
-    var t=null; try{ t=document.getElementById(decodeURIComponent(h.slice(1))); }catch(e){}
-    if(t) jump=t.getBoundingClientRect().top+scrollY;
-  }
-  if(!best) best=document.elementFromPoint(x,y);
-  if(!best) return JSON.stringify({r:'none',j:-1});
-  best.click();
-  return JSON.stringify({r:'ok',j:jump});
-})($x,$y,$cw,$ch)"""
-
-    /** 縦長の絵の上のタップ（CSS px） */
-    class Tap(val x: Float, val y: Float, val cellW: Float, val cellH: Float)
-
-    /**
      * 縦長の絵を帯に切って書き出した結果。
      * cssPerPx：絵の 1 ピクセルが何 CSS px か（タップの位置の計算に使う）。
-     * anchorStrip：ビューアで最後に見ていた所の帯。jumpStrip：ページ内リンクで飛んだ先の帯。
-     * changed=false：タップしても何も押せなかった（帯は書き出していない）
+     * anchorStrip：ビューアで最後に見ていた所の帯
      */
-    class LongResult(
-        val strips: Int, val stripH: Int, val width: Int, val cssPerPx: Float,
-        val anchorStrip: Int, val jumpStrip: Int?, val info: PageInfo?, val newState: String?, val changed: Boolean,
-    )
+    class LongResult(val strips: Int, val stripH: Int, val width: Int, val cssPerPx: Float, val anchorStrip: Int)
 
     /**
      * ページ全体を幅 w ピクセルの縦長の絵にして、高さ stripH の帯に切り、dir に 0.png, 1.png… と書き出す。
-     * tap があれば、先にその場所を押してから描く（押したあとの状態は newState）。
      */
     suspend fun renderLong(
         context: Context, item: Item, file: File, w: Int, stripH: Int, scale: Float, followViewer: Boolean,
-        dir: File, tap: Tap? = null,
+        dir: File,
     ): LongResult? = mutex.withLock {
         withContext(Dispatchers.Main) {
-            withTimeoutOrNull(40_000) { longOnMain(context, item, file, w, stripH, scale, followViewer, dir, tap) }
+            withTimeoutOrNull(40_000) { longOnMain(context, item, file, w, stripH, scale, followViewer, dir) }
         }
     }
 
@@ -360,7 +297,7 @@ object HtmlRenderer {
 
     private suspend fun longOnMain(
         context: Context, item: Item, file: File, w: Int, stripH: Int, scale: Float, followViewer: Boolean,
-        dir: File, tap: Tap?,
+        dir: File,
     ): LongResult? {
         val web = WebView(context.applicationContext)
         try {
@@ -399,20 +336,8 @@ object HtmlRenderer {
                 }
                 return h
             }
-            var cssH = fitHeight()
+            val cssH = fitHeight()
             if (cssH <= 0) return null
-
-            var newState: String? = null
-            var jumpCss: Int? = null
-            if (tap != null) {
-                val r = JSONObject(unquote(web.js(tapAtJs(tap.x, tap.y, tap.cellW, tap.cellH))) ?: return null)
-                if (r.optString("r") != "ok") return LongResult(0, stripH, w, 0f, 0, null, null, null, changed = false)
-                r.optDouble("j", -1.0).takeIf { it >= 0 }?.let { jumpCss = it.roundToInt() }
-                delay(500)
-                unquote(web.js(CAPTURE_JS))?.let { newState = mergeTapState(item.viewState, it, followViewer = false) }
-                cssH = fitHeight()
-            }
-            val info = PageInfo.parse(unquote(web.js(restoreJs("{}", "measure"))))
 
             // 描いて帯に切る（8 本ずつまとめて描く）
             val outPerCss = physPerCss * (w.toFloat() / lw)
@@ -446,11 +371,7 @@ object HtmlRenderer {
                 delay(1) // ほかの処理に順番をゆずる
             }
             fun stripOf(css: Int) = ((css * outPerCss) / stripH).toInt().coerceIn(0, count - 1)
-            return LongResult(
-                count, stripH, w, 1f / outPerCss,
-                anchorStrip = stripOf(anchorCss), jumpStrip = jumpCss?.let { stripOf(it) },
-                info = info, newState = newState, changed = true,
-            )
+            return LongResult(count, stripH, w, 1f / outPerCss, anchorStrip = stripOf(anchorCss))
         } finally {
             web.stopLoading()
             web.destroy()

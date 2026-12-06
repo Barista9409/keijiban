@@ -20,7 +20,7 @@ object StripStore {
         val count: Int,
         val stripH: Int,
         val width: Int,
-        /** 絵の 1 ピクセルが何 CSS px か */
+        /** 絵の 1 ピクセルが何 CSS px か（いまは記録だけ） */
         val cssPerPx: Float,
         val itemId: String,
         val fileName: String,
@@ -93,19 +93,9 @@ private class StripFactory(private val context: Context, private val widgetId: I
         BitmapFactory.decodeFile(StripStore.stripFile(context, widgetId, m, position).path)?.let {
             v.setImageViewBitmap(R.id.strip_image, it)
         }
-        for (c in 0 until Widgets.STRIP_COLS) {
-            v.setOnClickFillInIntent(
-                CELLS[c],
-                Intent().putExtra(BoardWidgetProvider.EXTRA_STRIP, position).putExtra(BoardWidgetProvider.EXTRA_COL, c),
-            )
-        }
+        // タップでビューアを開く（中身は共通の intent。ここでは足すものはない）
+        v.setOnClickFillInIntent(R.id.strip_root, Intent())
         return v
     }
 
-    companion object {
-        private val CELLS = intArrayOf(
-            R.id.strip_cell_0, R.id.strip_cell_1, R.id.strip_cell_2, R.id.strip_cell_3,
-            R.id.strip_cell_4, R.id.strip_cell_5, R.id.strip_cell_6, R.id.strip_cell_7,
-        )
-    }
 }

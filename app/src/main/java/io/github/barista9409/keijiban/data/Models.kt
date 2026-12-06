@@ -101,6 +101,7 @@ data class WidgetConfig(
     /** HTML：ビューアで最後に見ていた所から表示する（false ならページの先頭から） */
     val followViewer: Boolean = true,
     /** HTML：ウィジェットに操作ボタン（タブの切り替え・上下の移動）を出す */
+    /** 0.4.0 まで：ウィジェットの操作ボタン。いまは使わない（前の設定ファイルを読めるように残す） */
     val showControls: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
