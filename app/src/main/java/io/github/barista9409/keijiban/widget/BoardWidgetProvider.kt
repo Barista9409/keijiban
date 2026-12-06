@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.View
@@ -239,8 +240,15 @@ object Widgets {
         val maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH)
         val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
         val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
-        val wDp = (if (landscape) maxW else minW).takeIf { it > 0 } ?: 160
-        val hDp = (if (landscape) minH else maxH).takeIf { it > 0 } ?: 160
+        var wDp = ((if (landscape) maxW else minW).takeIf { it > 0 } ?: 160).toFloat()
+        var hDp = ((if (landscape) minH else maxH).takeIf { it > 0 } ?: 160).toFloat()
+        // Android 12 以降は、ホームアプリが実際の大きさを教えてくれる（縦向き用・横向き用など複数）。
+        // 今の向きに合うもの（縦なら縦長のほう）を使う。最小・最大からの推測より正確
+        exactSizes(options)?.let { sizes ->
+            val pick = if (landscape) sizes.maxBy { it.width / it.height } else sizes.minBy { it.width / it.height }
+            wDp = pick.width
+            hDp = pick.height
+        }
         var w = wDp * dm.density
         var h = hDp * dm.density
         var k = 1f
@@ -251,6 +259,18 @@ object Widgets {
             w *= k; h *= k
         }
         return Triple(w.roundToInt(), h.roundToInt(), k)
+    }
+
+    /** Android 12 以降：ウィジェットの実際の大きさ（dp）の一覧 */
+    fun exactSizes(options: Bundle): List<android.util.SizeF>? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        val list = if (Build.VERSION.SDK_INT >= 33) {
+            options.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, android.util.SizeF::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            options.getParcelableArrayList<android.util.SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+        }
+        return list?.filter { it.width > 0 && it.height > 0 }?.takeIf { it.isNotEmpty() }
     }
 
     private fun viewerIntent(context: Context, widgetId: Int, itemId: String, config: WidgetConfig?): PendingIntent {

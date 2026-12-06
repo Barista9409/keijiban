@@ -85,8 +85,9 @@ class ConfigureActivity : ComponentActivity() {
 
         // ウィジェットの縦横比（見本用）
         val opts = AppWidgetManager.getInstance(this).getAppWidgetOptions(widgetId)
-        val w = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).takeIf { it > 0 } ?: 160
-        val h = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).takeIf { it > 0 } ?: 160
+        val exact = Widgets.exactSizes(opts)?.minByOrNull { it.width / it.height }
+        val w = exact?.width?.toInt() ?: opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).takeIf { it > 0 } ?: 160
+        val h = exact?.height?.toInt() ?: opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).takeIf { it > 0 } ?: 160
         val aspect = (w.toFloat() / h).coerceIn(0.3f, 3f)
 
         setContent {

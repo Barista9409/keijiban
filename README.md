@@ -43,7 +43,7 @@
 
 ## 作り
 - Kotlin ＋ Jetpack Compose。minSdk 26（Android 8.0）/ targetSdk 36
-- ウィジェット：AppWidgetProvider ＋ RemoteViews。ウィジェットの大きさに合わせて 1 枚絵を描いて渡す
+- ウィジェット：AppWidgetProvider ＋ RemoteViews。ウィジェットの大きさに合わせて 1 枚絵を描いて渡す（Android 12 以降はホームアプリが教える実際の大きさ OPTION_APPWIDGET_SIZES を使う。絵は centerCrop で枠いっぱいに出し、上下左右に余白を作らない）
 - PDF：Android 標準の PdfRenderer。画像：BitmapFactory ＋ ExifInterface（向きの補正）
 - HTML：WebView。ウィジェットの絵は画面に出さない WebView で描く（真っ白なら少し待って描き直す。1 枚 9 秒まで）。
   状態の保存・復元は JavaScript（`HtmlRenderer.CAPTURE_JS` / `restoreJs`）。位置は「画面の上端にある要素」で覚えるので、幅が違っても同じ所が出る
