@@ -15,7 +15,11 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import io.github.barista9409.keijiban.data.Item
 import io.github.barista9409.keijiban.data.SourceKind
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -272,13 +276,15 @@ object HtmlRenderer {
 
     /**
      * ページ全体を幅 w ピクセルの縦長の絵にして、高さ stripH の帯に切り、dir に 0.png, 1.png… と書き出す。
+     * 早く出せるように、ビューアで見ていた所の帯から描き、そこが書けたら onFirst を呼ぶ（残りはそのあと描き足す）。
      */
     suspend fun renderLong(
         context: Context, item: Item, file: File, w: Int, stripH: Int, scale: Float, followViewer: Boolean,
         dir: File,
+        onFirst: suspend (LongResult) -> Unit = {},
     ): LongResult? = mutex.withLock {
         withContext(Dispatchers.Main) {
-            withTimeoutOrNull(40_000) { longOnMain(context, item, file, w, stripH, scale, followViewer, dir) }
+            withTimeoutOrNull(40_000) { longOnMain(context, item, file, w, stripH, scale, followViewer, dir, onFirst) }
         }
     }
 
@@ -297,8 +303,8 @@ object HtmlRenderer {
 
     private suspend fun longOnMain(
         context: Context, item: Item, file: File, w: Int, stripH: Int, scale: Float, followViewer: Boolean,
-        dir: File,
-    ): LongResult? {
+        dir: File, onFirst: suspend (LongResult) -> Unit,
+    ): LongResult? = coroutineScope {
         val web = WebView(context.applicationContext)
         try {
             val lw = (w / scale).roundToInt().coerceAtLeast(1)
@@ -317,11 +323,11 @@ object HtmlRenderer {
                 web.loadUrl(pageUrl(item))
             }
             // 状態（タブ・開いた項目）を戻し、ビューアで見ていた位置を測る
-            val restored = JSONObject(unquote(web.js(restoreJs(item.viewState, "measure"))) ?: return null)
-            val innerW = restored.optInt("w").takeIf { it > 0 } ?: return null
+            val restored = JSONObject(unquote(web.js(restoreJs(item.viewState, "measure"))) ?: return@coroutineScope null)
+            val innerW = restored.optInt("w").takeIf { it > 0 } ?: return@coroutineScope null
             val physPerCss = lw.toFloat() / innerW
             val anchorCss = if (followViewer) restored.optInt("y") else 0
-            delay(300)
+            delay(100)
             web.js(UNSTICK_JS)
 
             // 表示の高さを中身の高さに合わせる（中身が変わらなくなるまで）
@@ -332,46 +338,65 @@ object HtmlRenderer {
                     if (now == h) return h
                     h = now
                     layout((h * physPerCss).roundToInt().coerceAtLeast(1))
-                    delay(400)
+                    delay(200)
                 }
                 return h
             }
             val cssH = fitHeight()
-            if (cssH <= 0) return null
+            if (cssH <= 0) return@coroutineScope null
 
-            // 描いて帯に切る（8 本ずつまとめて描く）
+            // 描いて帯に切る（8 本ずつまとめて描く）。PNG にするのは別のスレッドで並べて行う
             val outPerCss = physPerCss * (w.toFloat() / lw)
             val count = ((cssH * outPerCss) / stripH).toInt().plus(1).coerceIn(1, MAX_STRIPS)
+            fun stripOf(css: Int) = ((css * outPerCss) / stripH).toInt().coerceIn(0, count - 1)
+            val result = LongResult(count, stripH, w, 1f / outPerCss, anchorStrip = stripOf(anchorCss))
             dir.mkdirs()
             val k = w.toFloat() / lw
-            var start = 0
-            var blankTries = 0
-            while (start < count) {
-                val n = minOf(8, count - start)
-                val chunk = Bitmap.createBitmap(w, n * stripH, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(chunk)
-                canvas.drawColor(android.graphics.Color.WHITE)
-                canvas.scale(k, k)
-                canvas.translate(0f, -(start * stripH) / k)
-                web.draw(canvas)
-                if (start == 0 && blankTries < 3 && isBlank(chunk)) {
-                    // まだ描けていない。少し待って描き直す
+            // 見ていた所のまとまりと、その次から描く。ウィジェットに最初に見える部分
+            val starts = (0 until count step 8).toList()
+            val first = starts.indexOfLast { it <= result.anchorStrip }.coerceAtLeast(0)
+            val priority = starts.subList(first, minOf(first + 2, starts.size))
+            val order = priority + starts.filter { it !in priority }
+            val writes = ArrayList<Deferred<Unit>>()
+            var blankChecked = false
+            for ((n, start) in order.withIndex()) {
+                val rows = minOf(8, count - start)
+                var chunk: Bitmap
+                var tries = 0
+                while (true) {
+                    chunk = Bitmap.createBitmap(w, rows * stripH, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(chunk)
+                    canvas.drawColor(android.graphics.Color.WHITE)
+                    canvas.scale(k, k)
+                    canvas.translate(0f, -(start * stripH) / k)
+                    web.draw(canvas)
+                    // 最初の 1 枚が真っ白なら、まだ描けていないかもしれないので少し待って描き直す
+                    if (blankChecked || tries >= 2 || !isBlank(chunk)) break
                     chunk.recycle()
-                    blankTries++
-                    delay(900)
-                    continue
+                    tries++
+                    delay(500)
                 }
-                for (j in 0 until n) {
-                    val strip = Bitmap.createBitmap(chunk, 0, j * stripH, w, stripH)
-                    File(dir, "${start + j}.png").outputStream().use { strip.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                    strip.recycle()
+                blankChecked = true
+                val drawn = chunk
+                writes += async(Dispatchers.IO) {
+                    for (j in 0 until rows) {
+                        val strip = Bitmap.createBitmap(drawn, 0, j * stripH, w, stripH)
+                        val f = File(dir, "${start + j}.png")
+                        val tmp = File(dir, "${start + j}.tmp")
+                        tmp.outputStream().use { strip.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        tmp.renameTo(f)
+                        strip.recycle()
+                    }
+                    drawn.recycle()
                 }
-                chunk.recycle()
-                start += n
+                if (n == priority.size - 1) {
+                    writes.awaitAll()
+                    onFirst(result)
+                }
                 delay(1) // ほかの処理に順番をゆずる
             }
-            fun stripOf(css: Int) = ((css * outPerCss) / stripH).toInt().coerceIn(0, count - 1)
-            return LongResult(count, stripH, w, 1f / outPerCss, anchorStrip = stripOf(anchorCss))
+            writes.awaitAll()
+            result
         } finally {
             web.stopLoading()
             web.destroy()

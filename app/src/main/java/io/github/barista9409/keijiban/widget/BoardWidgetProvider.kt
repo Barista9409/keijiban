@@ -209,48 +209,54 @@ object Widgets {
         val w = (size.width * dm.density).roundToInt().coerceIn(1, maxOf(dm.widthPixels, dm.heightPixels))
         val stripH = (w.toFloat() / STRIP_COLS).roundToInt().coerceAtLeast(8)
         val dir = StripStore.newDir(context, widgetId)
+        val layout = if (rounded(config)) R.layout.widget_html_rounded else R.layout.widget_html
+        // 見ていた所の帯が書けた時点でウィジェットに出す（残りの帯は、あとから描き足して読み込み直させる）
         val result = HtmlRenderer.renderLong(
             context, item, Store.get(context).fileOf(item), w, stripH,
             scale = config.textSize.scale, followViewer = config.followViewer, dir = dir,
-        )
+        ) { first ->
+            StripStore.commit(
+                context, widgetId,
+                StripStore.Meta(dir.name, first.strips, first.stripH, first.width, first.cssPerPx, item.id, item.fileName),
+            )
+            val views = RemoteViews(context.packageName, layout)
+            val service = Intent(context, StripService::class.java)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                .setData(Uri.parse("keijiban://strips/$widgetId"))
+            @Suppress("DEPRECATION")
+            views.setRemoteAdapter(R.id.html_list, service)
+            views.setEmptyView(R.id.html_list, R.id.html_empty)
+            // どこをタップしてもビューアで開く（リストの項目のタップは、この共通の intent で受ける）
+            views.setPendingIntentTemplate(
+                R.id.html_list,
+                PendingIntent.getActivity(
+                    context, 300_000 + widgetId,
+                    ViewerActivity.intent(context, item.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                ),
+            )
+            val position: Int? = if (scroll == Scroll.ANCHOR) first.anchorStrip else null
+            if (position != null) views.setScrollPosition(R.id.html_list, position)
+            manager.updateAppWidget(widgetId, views)
+            manager.notifyAppWidgetViewDataChanged(widgetId, R.id.html_list)
+            markOk(context, widgetId, item)
+            if (position != null) {
+                // 帯を読み込み直したあとにも、もう一度位置を合わせる（描き足しは待たない）
+                scope.launch {
+                    delay(400)
+                    val again = RemoteViews(context.packageName, layout)
+                    again.setScrollPosition(R.id.html_list, position)
+                    manager.partiallyUpdateAppWidget(widgetId, again)
+                }
+            }
+        }
         if (result == null) {
             dir.deleteRecursively()
             showFailure(context, widgetId, item)
             return null
         }
-        StripStore.commit(
-            context, widgetId,
-            StripStore.Meta(dir.name, result.strips, result.stripH, result.width, result.cssPerPx, item.id, item.fileName),
-        )
-
-        val views = RemoteViews(context.packageName, if (rounded(config)) R.layout.widget_html_rounded else R.layout.widget_html)
-        val service = Intent(context, StripService::class.java)
-            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-            .setData(Uri.parse("keijiban://strips/$widgetId"))
-        @Suppress("DEPRECATION")
-        views.setRemoteAdapter(R.id.html_list, service)
-        views.setEmptyView(R.id.html_list, R.id.html_empty)
-        // どこをタップしてもビューアで開く（リストの項目のタップは、この共通の intent で受ける）
-        views.setPendingIntentTemplate(
-            R.id.html_list,
-            PendingIntent.getActivity(
-                context, 300_000 + widgetId,
-                ViewerActivity.intent(context, item.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-            ),
-        )
-        val position: Int? = if (scroll == Scroll.ANCHOR) result.anchorStrip else null
-        if (position != null) views.setScrollPosition(R.id.html_list, position)
-        manager.updateAppWidget(widgetId, views)
+        // 描き足した帯を読み込み直させる
         manager.notifyAppWidgetViewDataChanged(widgetId, R.id.html_list)
-        markOk(context, widgetId, item)
-        if (position != null) {
-            // 帯を読み込み直したあとにも、もう一度位置を合わせる
-            delay(600)
-            val again = RemoteViews(context.packageName, if (rounded(config)) R.layout.widget_html_rounded else R.layout.widget_html)
-            again.setScrollPosition(R.id.html_list, position)
-            manager.partiallyUpdateAppWidget(widgetId, again)
-        }
         StripStore.cleanup(context, widgetId)
         return result
     }

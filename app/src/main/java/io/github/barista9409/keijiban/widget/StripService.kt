@@ -90,12 +90,18 @@ private class StripFactory(private val context: Context, private val widgetId: I
     override fun getViewAt(position: Int): RemoteViews {
         val v = RemoteViews(context.packageName, R.layout.widget_strip)
         val m = meta ?: return v
-        BitmapFactory.decodeFile(StripStore.stripFile(context, widgetId, m, position).path)?.let {
-            v.setImageViewBitmap(R.id.strip_image, it)
-        }
+        // まだ描けていない帯は、同じ形（幅:高さ＝8:1）の白い絵で場所だけ取っておく
+        val bmp = BitmapFactory.decodeFile(StripStore.stripFile(context, widgetId, m, position).path) ?: PLACEHOLDER
+        v.setImageViewBitmap(R.id.strip_image, bmp)
         // タップでビューアを開く（中身は共通の intent。ここでは足すものはない）
         v.setOnClickFillInIntent(R.id.strip_root, Intent())
         return v
     }
 
+
+    companion object {
+        private val PLACEHOLDER: android.graphics.Bitmap =
+            android.graphics.Bitmap.createBitmap(Widgets.STRIP_COLS, 1, android.graphics.Bitmap.Config.ARGB_8888)
+                .apply { eraseColor(android.graphics.Color.WHITE) }
+    }
 }

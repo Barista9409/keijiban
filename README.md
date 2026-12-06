@@ -48,6 +48,8 @@
   - HTML：ページ全体を幅 w（ホームアプリが知らせる幅）で縦長に描き、高さ w/8 の帯に切って `files/widgets/<ID>/` に PNG で書き出す。
     ListView（RemoteViewsService = `StripService`）に並べ、帯の ImageView は adjustViewBounds で幅から高さを決める（ゆがまない）。
     タップは setPendingIntentTemplate（ビューアを開く）＋ 帯ごとの fill-in intent
+    早く出すため、ビューアで見ていた所の帯（8 本ずつ 2 まとまり）を先に描いてウィジェットに出し、残りはあとから描き足して読み込み直させる
+    （まだない帯は同じ形の白い絵で場所を取る）。PNG への書き出しは別スレッドで並べて行う
   - 角の丸み：Android 12 以降はウィジェット全体をシステムと同じ丸みで切り抜く（*_rounded レイアウト）。それより前は丸めない
   - 描けなかったときは、前に描けた絵をそのまま残す（初めてのときだけ「表示できませんでした」）
 - PDF：Android 標準の PdfRenderer。画像：BitmapFactory ＋ ExifInterface（向きの補正）
