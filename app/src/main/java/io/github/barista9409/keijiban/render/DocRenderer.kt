@@ -172,6 +172,41 @@ object DocRenderer {
         return out
     }
 
+    /**
+     * 文書そのものの形（余白なし）の 1 枚絵を作る。ウィジェットでは、収め方をホームアプリの ImageView に任せる
+     * （ホームアプリが知らせる大きさが実物と違っても、ゆがんだり切れたりしないように）。
+     * 大きさは、枠 boxW×boxH を覆う（cover=true）か、枠に収まる（false）くらいにし、maxPixels を超えないようにする
+     */
+    fun renderTrimmed(file: File, type: DocType, page: Int, boxW: Int, boxH: Int, cover: Boolean, maxPixels: Long, background: Int): Bitmap? {
+        val (sw, sh) = when (type) {
+            DocType.IMAGE -> imageSize(file)?.let { it.width to it.height } ?: return null
+            DocType.PDF -> withPdf(file) { pdf ->
+                pdf.openPage(page.coerceIn(0, pdf.pageCount - 1)).use { it.width.toFloat() to it.height.toFloat() }
+            }
+            DocType.HTML -> return null
+        }
+        if (sw <= 0f || sh <= 0f) return null
+        var s = if (cover) max(boxW / sw, boxH / sh) else min(boxW / sw, boxH / sh)
+        if (sw * s * sh * s > maxPixels) s = kotlin.math.sqrt(maxPixels / (sw * sh))
+        val bw = (sw * s).roundToInt().coerceAtLeast(1)
+        val bh = (sh * s).roundToInt().coerceAtLeast(1)
+        val out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawColor(background)
+        val dest = RectF(0f, 0f, bw.toFloat(), bh.toFloat())
+        when (type) {
+            DocType.IMAGE -> {
+                val bmp = decodeImage(file, bw, bh, maxPixels) ?: return null
+                Canvas(out).drawBitmap(bmp, null, dest, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                bmp.recycle()
+            }
+            DocType.PDF -> withPdf(file) { pdf ->
+                pdf.openPage(page.coerceIn(0, pdf.pageCount - 1)).use { renderPdfPage(it, out, dest) }
+            }
+            DocType.HTML -> return null
+        }
+        return out
+    }
+
     /** 角を丸く切る。bottom=false なら上の 2 つだけ（下に操作ボタンの帯がつくとき） */
     fun roundCorners(bitmap: Bitmap, radius: Float, bottom: Boolean = true) {
         val mask = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ALPHA_8)

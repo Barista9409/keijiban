@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HTML のウィジェットの中身。ページを横長の帯に切ってリストに並べる（指でスクロールでき、帯の升目をタップするとページのその場所を押す） -->
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="#FFFFFFFF">
+
+        <ListView
+            android:id="@+id/html_list"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:listSelector="@android:color/transparent"
+            android:scrollbarStyle="insideOverlay" />
+
+        <TextView
+            android:id="@+id/html_empty"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:text="読み込み中…"
+            android:textColor="#FF5D4037"
+            android:textSize="13sp" />
+    </FrameLayout>
+
+    <!-- 操作ボタン（タブの切り替えと、アプリで開く） -->
+    <LinearLayout
+        android:id="@+id/widget_bar"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/widget_bar_height"
+        android:background="@drawable/widget_bar_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/bar_prev"
+            style="@style/WidgetBarButton"
+            android:contentDescription="前のタブ"
+            android:text="◀" />
+
+        <TextView
+            android:id="@+id/bar_tab"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="1"
+            android:textColor="#FFFFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/bar_next"
+            style="@style/WidgetBarButton"
+            android:contentDescription="次のタブ"
+            android:text="▶" />
+
+        <TextView
+            android:id="@+id/bar_open"
+            style="@style/WidgetBarButton"
+            android:layout_width="56dp"
+            android:textSize="13sp"
+            android:contentDescription="アプリで開く"
+            android:text="開く" />
+    </LinearLayout>
+</merge>

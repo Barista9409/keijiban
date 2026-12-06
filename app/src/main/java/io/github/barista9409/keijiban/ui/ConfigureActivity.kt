@@ -163,7 +163,7 @@ private fun ConfigureScreen(widgetId: Int, aspect: Float, widgetWidthDp: Int, on
                     Text("文字の大きさ", style = MaterialTheme.typography.titleSmall)
                     Chips(TextSize.entries, config.textSize, { it.label }) { config = config.copy(textSize = it) }
                     ToggleRow("ビューアで最後に見ていた所から表示する", config.followViewer) { config = config.copy(followViewer = it) }
-                    ToggleRow("ウィジェットで操作する（タップ・◀ タブ ▶・▲ ▼・開く）", config.showControls) { config = config.copy(showControls = it) }
+                    ToggleRow("ウィジェットで操作する（タップ・◀ タブ ▶・開く）", config.showControls) { config = config.copy(showControls = it) }
                     Text(
                         "タブの選択や開いた項目は、ビューアで最後に見ていた状態になります（オフにするとページの先頭から）。" +
                             "操作ボタンでタブを切り替えたり上下に動かしたりすると、ビューアを開いたときも同じ状態になります。",

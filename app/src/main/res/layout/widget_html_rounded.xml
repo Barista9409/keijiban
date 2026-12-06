@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 角を丸めた版（Android 12 以降）。ウィジェット全体を角丸に切り抜く -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_clip_bg"
+    android:clipToOutline="true"
+    android:orientation="vertical">
+
+    <include layout="@layout/widget_html_body" />
+</LinearLayout>

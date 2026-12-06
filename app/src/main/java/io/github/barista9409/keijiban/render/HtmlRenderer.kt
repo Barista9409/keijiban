@@ -16,11 +16,13 @@ import android.webkit.WebViewClient
 import io.github.barista9409.keijiban.data.Item
 import io.github.barista9409.keijiban.data.SourceKind
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -143,7 +145,8 @@ object HtmlRenderer {
 
     /**
      * 状態を戻す JavaScript。
-     * mode: "scroll"=覚えた位置へスクロール（ビューア・ウィジェット）、"shift0"=ページの先頭から（ウィジェット）。
+     * mode: "scroll"=覚えた位置へスクロール（ビューア・ウィジェット）、"shift0"=ページの先頭から（ウィジェット）、
+     * "measure"=位置を計算するだけでスクロールしない（ウィジェットの縦長の絵）。
      * dy（ウィジェットの ▲▼ で動かした量）はどちらでも足す。
      * 本当にスクロールするので、固定の見出し（sticky）もビューアと同じに見える。
      * 戻り値は JSON：y=表示の先頭、max=動かせる最大、h=表示の高さ、w=表示の幅（CSS px）、g=タブ（最初のラジオボタンの組）、i=今の選択
@@ -171,7 +174,7 @@ object HtmlRenderer {
   y += (s.dy||0);
   var max=Math.max(0, document.documentElement.scrollHeight-innerHeight);
   y=Math.round(Math.max(0, Math.min(y, max)));
-  window.scrollTo(0,y);
+  if(mode!='measure') window.scrollTo(0,y);
   var groups={}, order=[];
   for(var k=0;k<ins.length;k++){
     var e=ins[k]; if(e.type!='radio'||!e.name) continue;
@@ -187,32 +190,6 @@ object HtmlRenderer {
   return JSON.stringify({y:y,max:max,h:innerHeight,w:innerWidth,g:g,i:[].map.call(ins,function(e){return e.checked?1:0;})});
 })($s, '$mode')"""
     }
-
-    /**
-     * ウィジェットでタップした場所（表示の中の割合 fx, fy）をクリックする JavaScript。
-     * 升目は粗いので、升目の中で中心にいちばん近い押せる要素（リンク・ボタン・タブなど）を選ぶ。
-     * 押せる要素がなければ、中心の要素をクリックする（ページが自分でクリックを拾っている場合のため）。
-     * ほかのページへのリンクはウィジェットでは開けないので "link" を返す
-     */
-    fun tapJs(fx: Float, fy: Float, cols: Int, rows: Int): String = """
-(function(fx,fy,cols,rows){
-  var x=fx*innerWidth, y=fy*innerHeight, cw=innerWidth/cols, ch=innerHeight/rows;
-  var sel='a[href],button,label,summary,input,select,[onclick],[role=button],[role=tab],[tabindex]';
-  var best=null, bd=1e9;
-  for(var i=-2;i<=2;i++) for(var j=-2;j<=2;j++){
-    var el=document.elementFromPoint(x+i*cw/5, y+j*ch/5); if(!el) continue;
-    var c=el.closest(sel); if(!c) continue;
-    var d=i*i+j*j; if(d<bd){ bd=d; best=c; }
-  }
-  if(best && best.tagName=='A'){
-    var h=best.getAttribute('href')||'';
-    if(h.charAt(0)!='#') return 'link';
-  }
-  if(!best) best=document.elementFromPoint(x,y);
-  if(!best) return 'none';
-  best.click();
-  return 'ok';
-})($fx,$fy,$cols,$rows)"""
 
     /** ウィジェットのボタンで状態を変える。inputs=新しい選択（タブを変えたときは位置を先頭に戻す）、dy=動かした量 */
     fun modifyState(state: String?, inputs: IntArray?, dy: Int?): String {
@@ -279,68 +256,6 @@ object HtmlRenderer {
     }
 
     /**
-     * ウィジェットでのタップ：画面に出さない WebView でページを今の状態にし、その場所をクリックして、新しい状態を返す。
-     * w×h はウィジェットの絵の大きさ（ピクセル）、scale は描くときと同じ値。
-     * 戻り値：新しい状態（JSON）。変わらなかったときやほかのページへのリンクだったときは null
-     */
-    suspend fun tap(
-        context: Context, item: Item, file: File, w: Int, h: Int,
-        scale: Float, followViewer: Boolean, fx: Float, fy: Float, cols: Int, rows: Int,
-    ): String? = mutex.withLock {
-        withContext(Dispatchers.Main) {
-            withTimeoutOrNull(12_000) { tapOnMain(context, item, file, w, h, scale, followViewer, fx, fy, cols, rows) }
-        }
-    }
-
-    private suspend fun tapOnMain(
-        context: Context, item: Item, file: File, w: Int, h: Int,
-        scale: Float, followViewer: Boolean, fx: Float, fy: Float, cols: Int, rows: Int,
-    ): String? = suspendCancellableCoroutine { cont ->
-        val main = Handler(Looper.getMainLooper())
-        val web = WebView(context.applicationContext)
-        var done = false
-        fun finish(result: String?) {
-            if (done) return
-            done = true
-            web.stopLoading()
-            web.destroy()
-            if (cont.isActive) cont.resume(result)
-        }
-        cont.invokeOnCancellation { main.post { finish(null) } }
-        val lw = (w / scale).roundToInt().coerceAtLeast(1)
-        val lh = (h / scale).roundToInt().coerceAtLeast(1)
-        val client = configure(web, item, file, interactive = false)
-        web.measure(View.MeasureSpec.makeMeasureSpec(lw, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(lh, View.MeasureSpec.EXACTLY))
-        web.layout(0, 0, lw, lh)
-        var started = false
-        client.onFinished = onFinished@{ view ->
-            if (started) return@onFinished
-            started = true
-            view.evaluateJavascript(restoreJs(item.viewState, if (followViewer) "scroll" else "shift0")) {
-                main.postDelayed({
-                    if (done) return@postDelayed
-                    view.evaluateJavascript(tapJs(fx, fy, cols, rows)) { r ->
-                        if (r?.contains("ok") != true) return@evaluateJavascript finish(null)
-                        // 開いた・切り替わった結果が落ち着くのを待ってから、状態を取る
-                        main.postDelayed({
-                            if (done) return@postDelayed
-                            view.evaluateJavascript(CAPTURE_JS) { raw ->
-                                val json = try {
-                                    if (raw == null || raw == "null") null else org.json.JSONArray("[$raw]").getString(0)
-                                } catch (e: Exception) {
-                                    null
-                                }
-                                finish(json?.let { mergeTapState(item.viewState, it, followViewer) })
-                            }
-                        }, 500)
-                    }
-                }, 300)
-            }
-        }
-        web.loadUrl(pageUrl(item))
-    }
-
-    /**
      * タップ後に取った状態を、今の状態に重ねる。
      * 「最後に見ていた所から」なら位置も新しいものにする（▲▼ のずれは位置に含まれるので 0 に戻す）。
      * 「ページの先頭から」なら位置（▲▼ のずれ）はそのまま
@@ -355,6 +270,191 @@ object HtmlRenderer {
             o.put("dy", 0)
         }
         return o.toString()
+    }
+
+    // ---------- ウィジェット用の縦長の絵（スクロールできるリスト） ----------
+
+    /** 固定の見出し（sticky）をふつうの位置に戻す。縦長の 1 枚絵では、固定すると途中に重なって写るため */
+    private const val UNSTICK_JS = """
+(function(){
+  document.querySelectorAll('*').forEach(function(e){
+    var p=getComputedStyle(e).position;
+    if(p=='sticky'||p=='-webkit-sticky') e.style.setProperty('position','static','important');
+  });
+})()"""
+
+    /** 中身の高さ（CSS px）。表示の高さに引っぱられないように、body の下端で測る */
+    private const val CONTENT_HEIGHT_JS = """
+(function(){
+  var b=document.body; if(!b) return document.documentElement.scrollHeight;
+  var r=b.getBoundingClientRect(), m=parseFloat(getComputedStyle(b).marginBottom)||0;
+  var h=Math.ceil(r.bottom+scrollY+m);
+  return h>50 ? h : document.documentElement.scrollHeight;
+})()"""
+
+    /**
+     * 縦長の絵の上の 1 点（CSS px）を押す JavaScript。cw×ch はタップ 1 升の大きさ。
+     * 升の中で中心にいちばん近い押せる要素を押す。戻り値 JSON：r=ok/none/link、j=ページ内リンクの飛び先（CSS px、なければ -1）
+     */
+    fun tapAtJs(x: Float, y: Float, cw: Float, ch: Float): String = """
+(function(x,y,cw,ch){
+  var sel='a[href],button,label,summary,input,select,[onclick],[role=button],[role=tab],[tabindex]';
+  var best=null, bd=1e9;
+  for(var i=-2;i<=2;i++) for(var j=-2;j<=2;j++){
+    var el=document.elementFromPoint(x+i*cw/5, y+j*ch/5); if(!el) continue;
+    var c=el.closest(sel); if(!c) continue;
+    var d=i*i+j*j; if(d<bd){ bd=d; best=c; }
+  }
+  var jump=-1;
+  if(best && best.tagName=='A'){
+    var h=best.getAttribute('href')||'';
+    if(h.charAt(0)!='#') return JSON.stringify({r:'link',j:-1});
+    var t=null; try{ t=document.getElementById(decodeURIComponent(h.slice(1))); }catch(e){}
+    if(t) jump=t.getBoundingClientRect().top+scrollY;
+  }
+  if(!best) best=document.elementFromPoint(x,y);
+  if(!best) return JSON.stringify({r:'none',j:-1});
+  best.click();
+  return JSON.stringify({r:'ok',j:jump});
+})($x,$y,$cw,$ch)"""
+
+    /** 縦長の絵の上のタップ（CSS px） */
+    class Tap(val x: Float, val y: Float, val cellW: Float, val cellH: Float)
+
+    /**
+     * 縦長の絵を帯に切って書き出した結果。
+     * cssPerPx：絵の 1 ピクセルが何 CSS px か（タップの位置の計算に使う）。
+     * anchorStrip：ビューアで最後に見ていた所の帯。jumpStrip：ページ内リンクで飛んだ先の帯。
+     * changed=false：タップしても何も押せなかった（帯は書き出していない）
+     */
+    class LongResult(
+        val strips: Int, val stripH: Int, val width: Int, val cssPerPx: Float,
+        val anchorStrip: Int, val jumpStrip: Int?, val info: PageInfo?, val newState: String?, val changed: Boolean,
+    )
+
+    /**
+     * ページ全体を幅 w ピクセルの縦長の絵にして、高さ stripH の帯に切り、dir に 0.png, 1.png… と書き出す。
+     * tap があれば、先にその場所を押してから描く（押したあとの状態は newState）。
+     */
+    suspend fun renderLong(
+        context: Context, item: Item, file: File, w: Int, stripH: Int, scale: Float, followViewer: Boolean,
+        dir: File, tap: Tap? = null,
+    ): LongResult? = mutex.withLock {
+        withContext(Dispatchers.Main) {
+            withTimeoutOrNull(40_000) { longOnMain(context, item, file, w, stripH, scale, followViewer, dir, tap) }
+        }
+    }
+
+    private suspend fun WebView.js(code: String): String? = suspendCancellableCoroutine { c ->
+        evaluateJavascript(code) { if (c.isActive) c.resume(it) }
+    }
+
+    private fun unquote(raw: String?): String? = try {
+        if (raw == null || raw == "null") null else JSONArray("[$raw]").getString(0)
+    } catch (e: Exception) {
+        null
+    }
+
+    private const val MAX_CSS_HEIGHT = 40_000
+    private const val MAX_STRIPS = 600
+
+    private suspend fun longOnMain(
+        context: Context, item: Item, file: File, w: Int, stripH: Int, scale: Float, followViewer: Boolean,
+        dir: File, tap: Tap?,
+    ): LongResult? {
+        val web = WebView(context.applicationContext)
+        try {
+            val lw = (w / scale).roundToInt().coerceAtLeast(1)
+            fun layout(h: Int) {
+                web.measure(View.MeasureSpec.makeMeasureSpec(lw, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+                web.layout(0, 0, lw, h)
+            }
+            val client = configure(web, item, file, interactive = false)
+            web.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            web.isVerticalScrollBarEnabled = false
+            web.isHorizontalScrollBarEnabled = false
+            layout((lw * 1.6f).roundToInt())
+            suspendCancellableCoroutine { c ->
+                var fired = false
+                client.onFinished = { if (!fired) { fired = true; if (c.isActive) c.resume(Unit) } }
+                web.loadUrl(pageUrl(item))
+            }
+            // 状態（タブ・開いた項目）を戻し、ビューアで見ていた位置を測る
+            val restored = JSONObject(unquote(web.js(restoreJs(item.viewState, "measure"))) ?: return null)
+            val innerW = restored.optInt("w").takeIf { it > 0 } ?: return null
+            val physPerCss = lw.toFloat() / innerW
+            val anchorCss = if (followViewer) restored.optInt("y") else 0
+            delay(300)
+            web.js(UNSTICK_JS)
+
+            // 表示の高さを中身の高さに合わせる（中身が変わらなくなるまで）
+            suspend fun fitHeight(): Int {
+                var h = 0
+                repeat(4) {
+                    val now = web.js(CONTENT_HEIGHT_JS)?.toFloatOrNull()?.roundToInt()?.coerceIn(1, MAX_CSS_HEIGHT) ?: return h
+                    if (now == h) return h
+                    h = now
+                    layout((h * physPerCss).roundToInt().coerceAtLeast(1))
+                    delay(400)
+                }
+                return h
+            }
+            var cssH = fitHeight()
+            if (cssH <= 0) return null
+
+            var newState: String? = null
+            var jumpCss: Int? = null
+            if (tap != null) {
+                val r = JSONObject(unquote(web.js(tapAtJs(tap.x, tap.y, tap.cellW, tap.cellH))) ?: return null)
+                if (r.optString("r") != "ok") return LongResult(0, stripH, w, 0f, 0, null, null, null, changed = false)
+                r.optDouble("j", -1.0).takeIf { it >= 0 }?.let { jumpCss = it.roundToInt() }
+                delay(500)
+                unquote(web.js(CAPTURE_JS))?.let { newState = mergeTapState(item.viewState, it, followViewer = false) }
+                cssH = fitHeight()
+            }
+            val info = PageInfo.parse(unquote(web.js(restoreJs("{}", "measure"))))
+
+            // 描いて帯に切る（8 本ずつまとめて描く）
+            val outPerCss = physPerCss * (w.toFloat() / lw)
+            val count = ((cssH * outPerCss) / stripH).toInt().plus(1).coerceIn(1, MAX_STRIPS)
+            dir.mkdirs()
+            val k = w.toFloat() / lw
+            var start = 0
+            var blankTries = 0
+            while (start < count) {
+                val n = minOf(8, count - start)
+                val chunk = Bitmap.createBitmap(w, n * stripH, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(chunk)
+                canvas.drawColor(android.graphics.Color.WHITE)
+                canvas.scale(k, k)
+                canvas.translate(0f, -(start * stripH) / k)
+                web.draw(canvas)
+                if (start == 0 && blankTries < 3 && isBlank(chunk)) {
+                    // まだ描けていない。少し待って描き直す
+                    chunk.recycle()
+                    blankTries++
+                    delay(900)
+                    continue
+                }
+                for (j in 0 until n) {
+                    val strip = Bitmap.createBitmap(chunk, 0, j * stripH, w, stripH)
+                    File(dir, "${start + j}.png").outputStream().use { strip.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    strip.recycle()
+                }
+                chunk.recycle()
+                start += n
+                delay(1) // ほかの処理に順番をゆずる
+            }
+            fun stripOf(css: Int) = ((css * outPerCss) / stripH).toInt().coerceIn(0, count - 1)
+            return LongResult(
+                count, stripH, w, 1f / outPerCss,
+                anchorStrip = stripOf(anchorCss), jumpStrip = jumpCss?.let { stripOf(it) },
+                info = info, newState = newState, changed = true,
+            )
+        } finally {
+            web.stopLoading()
+            web.destroy()
+        }
     }
 
     /** 格子状に色を見て、全部同じ色なら「まだ描けていない」とみなす */

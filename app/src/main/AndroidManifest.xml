@@ -56,6 +56,12 @@
                 android:resource="@xml/board_widget_info" />
         </receiver>
 
+        <!-- HTML のウィジェットのリスト（ページを切った帯）を渡す -->
+        <service
+            android:name=".widget.StripService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+
         <receiver
             android:name=".update.InstallResultReceiver"
             android:exported="false" />
