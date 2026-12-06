@@ -56,6 +56,11 @@ class LogicTest {
         // 大きいときは端で止まる
         assertEquals(-1000f, ZoomMath.clamp(-5000f, 2000f, 1000f), 0.01f)
         assertEquals(0f, ZoomMath.clamp(300f, 2000f, 1000f), 0.01f)
+        // 上のバー（150）・下のバー（50）に隠れないところで止まる
+        assertEquals(150f, ZoomMath.clamp(300f, 2000f, 1000f, 150f, 50f), 0.01f)
+        assertEquals(-1050f, ZoomMath.clamp(-5000f, 2000f, 1000f, 150f, 50f), 0.01f)
+        // 収まるときは、バーを除いた部分の中央
+        assertEquals(150f + (800f - 600f) / 2f, ZoomMath.clamp(0f, 600f, 1000f, 150f, 50f), 0.01f)
         // 指の位置を止めたまま 2 倍
         assertEquals(-100f, ZoomMath.zoomAround(0f, 100f, 1f, 2f), 0.01f)
         // 1 ページは画面に収める

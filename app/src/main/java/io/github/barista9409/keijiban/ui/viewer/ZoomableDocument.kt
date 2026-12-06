@@ -64,6 +64,12 @@ fun ZoomableDocument(
     onTap: () -> Unit,
     onPageChanged: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** 今、上下のバーに隠れている高さ（ピクセル） */
+    topInset: Float = 0f,
+    bottomInset: Float = 0f,
+    /** 全体表示の大きさを決めるときに空けておく高さ（バーを出したときの高さ） */
+    reservedTop: Float = 0f,
+    reservedBottom: Float = 0f,
 ) {
     val density = LocalDensity.current
     val gap = with(density) { 12f * this.density }
@@ -84,13 +90,16 @@ fun ZoomableDocument(
 
     val sizes = remember(source) { source.pageSizes.map { it.width to it.height } }
     val layout = remember(source, viewport) {
-        ZoomMath.layout(sizes, viewport.width.toFloat(), viewport.height.toFloat(), gap)
+        ZoomMath.layout(
+            sizes, viewport.width.toFloat(),
+            (viewport.height - reservedTop - reservedBottom).coerceAtLeast(1f), gap,
+        )
     }
     val vw = viewport.width.toFloat()
     val vh = viewport.height.toFloat()
 
     fun clampX(x: Float, s: Float = scale) = ZoomMath.clamp(x, layout.contentWidth * s, vw)
-    fun clampY(y: Float, s: Float = scale) = ZoomMath.clamp(y, layout.contentHeight * s, vh)
+    fun clampY(y: Float, s: Float = scale) = ZoomMath.clamp(y, layout.contentHeight * s, vh, topInset, bottomInset)
 
     // 最初の位置（指定のページの頭）
     LaunchedEffect(layout) {
@@ -98,7 +107,12 @@ fun ZoomableDocument(
         scale = 1f
         val top = layout.pages.getOrNull(initialPage)?.get(1)?.minus(gap) ?: 0f
         ox = clampX(0f, 1f)
-        oy = clampY(-top, 1f)
+        oy = clampY(-top + topInset, 1f)
+    }
+
+    // バーを出し入れしたら、隠れないように位置を直す
+    LaunchedEffect(topInset, bottomInset) {
+        if (layout.pages.isNotEmpty() && !interacting) oy = clampY(oy)
     }
 
     // 見えているページの土台を読む（前後 1 ページも先に読む。離れたページは捨てる）
@@ -168,7 +182,7 @@ fun ZoomableDocument(
         modifier
             .fillMaxSize()
             .onSizeChanged { viewport = it }
-            .pointerInput(source) {
+            .pointerInput(source, layout, topInset, bottomInset) {
                 detectTapGestures(
                     onTap = { onTap() },
                     onDoubleTap = { p ->
@@ -176,7 +190,7 @@ fun ZoomableDocument(
                     },
                 )
             }
-            .pointerInput(source, layout) {
+            .pointerInput(source, layout, topInset, bottomInset) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     animJob?.cancel()

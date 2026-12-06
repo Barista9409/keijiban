@@ -8,10 +8,13 @@ object ZoomMath {
     /**
      * 中身の左上の位置 pos を、はみ出さない範囲に収める。
      * 中身が画面より小さい向きは中央に置く。
+     * padStart / padEnd は上下のバーに隠れる幅。端まで動かしたときにバーの下に入らないようにする。
      */
-    fun clamp(pos: Float, contentSize: Float, viewport: Float): Float =
-        if (contentSize <= viewport) (viewport - contentSize) / 2f
-        else pos.coerceIn(viewport - contentSize, 0f)
+    fun clamp(pos: Float, contentSize: Float, viewport: Float, padStart: Float = 0f, padEnd: Float = 0f): Float {
+        val avail = viewport - padStart - padEnd
+        return if (contentSize <= avail) padStart + (avail - contentSize) / 2f
+        else pos.coerceIn(viewport - padEnd - contentSize, padStart)
+    }
 
     /** 動かせる範囲（下限, 上限） */
     fun bounds(contentSize: Float, viewport: Float): Pair<Float, Float> =

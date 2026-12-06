@@ -12,6 +12,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +35,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +44,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -123,6 +128,13 @@ private fun ViewerScreen(itemId: String, initialPage: Int, onClose: () -> Unit) 
     }
     DisposableEffect(Unit) { onDispose { source?.close() } }
 
+    // 上のバー（ステータスバーを含む）と下のナビゲーションバーの高さ。文書がその裏に隠れないようにする
+    val density = LocalDensity.current
+    val navBottom = WindowInsets.navigationBars.getBottom(density).toFloat()
+    var barHeight by remember { mutableFloatStateOf(with(density) { 80.dp.toPx() }) }
+    var reservedBottom by remember { mutableFloatStateOf(0f) }
+    if (navBottom > reservedBottom) reservedBottom = navBottom
+
     Box(Modifier.fillMaxSize().background(Color(0xFF202020))) {
         val src = source
         if (src != null) {
@@ -132,6 +144,10 @@ private fun ViewerScreen(itemId: String, initialPage: Int, onClose: () -> Unit) 
                     initialPage = if (item.type == DocType.PDF) initialPage else 0,
                     onTap = { showUi = !showUi },
                     onPageChanged = { page = it },
+                    topInset = if (showUi) barHeight else 0f,
+                    bottomInset = if (showUi) navBottom else 0f,
+                    reservedTop = barHeight,
+                    reservedBottom = reservedBottom,
                 )
             }
         } else if (error != null) {
@@ -140,7 +156,10 @@ private fun ViewerScreen(itemId: String, initialPage: Int, onClose: () -> Unit) 
             CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
 
-        AnimatedVisibility(showUi, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
+        AnimatedVisibility(
+            showUi, enter = fadeIn(), exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { if (it.height > 0) barHeight = it.height.toFloat() },
+        ) {
             TopBar(
                 item = item,
                 pageText = if (item.pageCount > 1) "${page + 1} / ${item.pageCount}" else null,
