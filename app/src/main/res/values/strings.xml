@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">掲示板</string>
+    <string name="widget_label">掲示板</string>
+    <string name="widget_description">写真や PDF を貼っておけます。タップで原本を拡大表示</string>
+    <string name="widget_empty">タップして\n貼るものを選ぶ</string>
+</resources>

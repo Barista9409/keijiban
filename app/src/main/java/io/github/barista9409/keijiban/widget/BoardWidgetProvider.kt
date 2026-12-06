@@ -1,0 +1,188 @@
+package io.github.barista9409.keijiban.widget
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.os.Bundle
+import android.util.Log
+import android.view.View
+import android.widget.RemoteViews
+import io.github.barista9409.keijiban.R
+import io.github.barista9409.keijiban.data.FitMode
+import io.github.barista9409.keijiban.data.Store
+import io.github.barista9409.keijiban.data.WidgetConfig
+import io.github.barista9409.keijiban.render.DocRenderer
+import io.github.barista9409.keijiban.ui.ConfigureActivity
+import io.github.barista9409.keijiban.ui.viewer.ViewerActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+class BoardWidgetProvider : AppWidgetProvider() {
+
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        Widgets.renderAsync(context, ids, goAsync())
+    }
+
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, newOptions: Bundle) {
+        // サイズが変わったら、その大きさで描き直す
+        Widgets.renderAsync(context, intArrayOf(id), goAsync())
+    }
+
+    override fun onDeleted(context: Context, ids: IntArray) {
+        Store.get(context).removeWidgets(ids)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_PINNED) {
+            // アプリから「ホーム画面に置く」で置かれたウィジェットに、掲示物を割り当てる
+            val widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            val itemId = intent.getStringExtra(EXTRA_ITEM_ID)
+            if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID && itemId != null) {
+                Store.get(context).upsertWidget(WidgetConfig(widgetId = widgetId, itemId = itemId))
+                Widgets.renderAsync(context, intArrayOf(widgetId), goAsync())
+            }
+            return
+        }
+        super.onReceive(context, intent)
+    }
+
+    companion object {
+        const val ACTION_PINNED = "io.github.barista9409.keijiban.action.PINNED"
+        const val EXTRA_ITEM_ID = "itemId"
+    }
+}
+
+/** ウィジェットの描画 */
+object Widgets {
+    private const val TAG = "Widgets"
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mutex = Mutex()
+
+    fun allIds(context: Context): IntArray =
+        AppWidgetManager.getInstance(context).getAppWidgetIds(ComponentName(context, BoardWidgetProvider::class.java))
+
+    /** 全部、または指定した掲示物を貼っているウィジェットを描き直す */
+    fun refresh(context: Context, itemId: String? = null) {
+        val store = Store.get(context).current()
+        val ids = allIds(context).filter { id ->
+            itemId == null || store.widget(id)?.itemId == itemId
+        }.toIntArray()
+        if (ids.isNotEmpty()) renderAsync(context, ids, null)
+    }
+
+    fun renderAsync(context: Context, ids: IntArray, pending: android.content.BroadcastReceiver.PendingResult?) {
+        val app = context.applicationContext
+        scope.launch {
+            try {
+                mutex.withLock { ids.forEach { render(app, it) } }
+            } finally {
+                pending?.finish()
+            }
+        }
+    }
+
+    suspend fun render(context: Context, widgetId: Int) = withContext(Dispatchers.Default) {
+        renderNow(context, widgetId)
+    }
+
+    private fun renderNow(context: Context, widgetId: Int) {
+        val manager = AppWidgetManager.getInstance(context)
+        val store = Store.get(context)
+        val state = store.current()
+        val config = state.widget(widgetId)
+        val item = state.item(config?.itemId)
+        val views = RemoteViews(context.packageName, R.layout.widget_board)
+
+        if (config == null || item == null) {
+            views.setViewVisibility(R.id.widget_image, View.GONE)
+            views.setViewVisibility(R.id.widget_title, View.GONE)
+            views.setViewVisibility(R.id.widget_empty, View.VISIBLE)
+            views.setOnClickPendingIntent(R.id.widget_root, configureIntent(context, widgetId))
+            manager.updateAppWidget(widgetId, views)
+            return
+        }
+
+        val (w, h, k) = pixelSize(context, manager.getAppWidgetOptions(widgetId))
+        val bitmap = try {
+            DocRenderer.renderWidget(
+                store.fileOf(item), item.type, w, h,
+                DocRenderer.WidgetStyle(
+                    fill = config.fit == FitMode.FILL,
+                    align = config.align.fraction,
+                    background = config.background.argb,
+                    cornerRadiusPx = if (config.rounded) 16f * context.resources.displayMetrics.density * k else 0f,
+                    page = config.page,
+                ),
+            )
+        } catch (e: Throwable) {
+            Log.w(TAG, "render failed", e)
+            null
+        }
+        views.setViewVisibility(R.id.widget_empty, if (bitmap == null) View.VISIBLE else View.GONE)
+        views.setViewVisibility(R.id.widget_image, if (bitmap == null) View.GONE else View.VISIBLE)
+        if (bitmap != null) views.setImageViewBitmap(R.id.widget_image, bitmap)
+        else views.setTextViewText(R.id.widget_empty, "表示できませんでした\nタップして設定")
+        views.setViewVisibility(R.id.widget_title, if (config.showTitle) View.VISIBLE else View.GONE)
+        views.setTextViewText(R.id.widget_title, item.title)
+        views.setOnClickPendingIntent(
+            R.id.widget_root,
+            if (bitmap == null) configureIntent(context, widgetId) else viewerIntent(context, widgetId, item.id, config),
+        )
+        manager.updateAppWidget(widgetId, views)
+    }
+
+    /**
+     * ウィジェットの今の大きさ（ピクセル）と縮小率。
+     * ビットマップの上限に収まるように小さくしたときは、縮小率が 1 より小さくなる
+     */
+    private fun pixelSize(context: Context, options: Bundle): Triple<Int, Int, Float> {
+        val dm = context.resources.displayMetrics
+        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
+        val maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH)
+        val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
+        val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
+        val wDp = (if (landscape) maxW else minW).takeIf { it > 0 } ?: 160
+        val hDp = (if (landscape) minH else maxH).takeIf { it > 0 } ?: 160
+        var w = wDp * dm.density
+        var h = hDp * dm.density
+        var k = 1f
+        // RemoteViews のビットマップは「画面の 1.5 倍の面積」までなので、余裕をもって画面 1 枚分に抑える
+        val limit = dm.widthPixels.toFloat() * dm.heightPixels
+        if (w * h > limit) {
+            k = sqrt(limit / (w * h))
+            w *= k; h *= k
+        }
+        return Triple(w.roundToInt(), h.roundToInt(), k)
+    }
+
+    private fun viewerIntent(context: Context, widgetId: Int, itemId: String, config: WidgetConfig): PendingIntent {
+        val intent = ViewerActivity.intent(context, itemId, config.page)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        return PendingIntent.getActivity(
+            context, widgetId, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun configureIntent(context: Context, widgetId: Int): PendingIntent {
+        val intent = Intent(context, ConfigureActivity::class.java)
+            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return PendingIntent.getActivity(
+            context, 100_000 + widgetId, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+}

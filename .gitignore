@@ -1,0 +1,11 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/
+# 署名鍵はリポジトリに入れない（GitHub Secrets から作る）
+*.jks
+*.keystore
+signing.properties

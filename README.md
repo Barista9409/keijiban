@@ -1,0 +1,55 @@
+# 掲示板（Keijiban）
+
+ホーム画面に、写真や PDF を好きな大きさで貼っておける Android アプリ。
+ウィジェットをタップすると原本が開き、拡大・縮小・移動ができる。
+
+## できること
+- **ウィジェット**：何個でも置ける。大きさは自由（長押し → 端をドラッグ）。1 つのウィジェットに 1 ファイル
+  - 収め方：全体を表示／枠いっぱい。寄せる位置（上・左／中央／下・右）、背景（白／黒／透明）、角の丸み、名前の表示
+  - PDF は表示するページを選べる
+  - 置くときに設定画面が開く。あとから長押し →「設定」（Android 12 以降）、または空のウィジェットをタップで設定し直せる
+  - アプリの一覧から「ホーム画面に置く」でも置ける
+- **ビューア**（タップで開く）：ピンチで拡大・縮小（最大 10 倍）、ドラッグで移動（慣性つき）、ダブルタップで拡大／全体表示。
+  拡大して止まると、見えている部分を画面の解像度で描き直すので、PDF の細かい文字もにじまない。複数ページは縦にスクロール。
+  ほかのアプリで開く・共有もできる
+- **掲示物の自動更新**：元のファイル（端末・Google ドライブなど、ファイル選択で選んだもの）や URL を定期的に見て、
+  中身が変わっていたら取り込み直し、ウィジェットも描き直す
+  - 間隔：しない／30 分／1 時間（既定）／3 時間／6 時間／12 時間／1 日。Wi-Fi のときだけ、にもできる
+  - アプリを開いたとき（5 分以内は省く）と、手動（一覧の更新ボタン・各掲示物のメニュー・ビューアのメニュー）でも確認
+  - URL は Google ドライブ・スプレッドシート・ドキュメント・スライドの共有リンクも使える（PDF として取り込む）。
+    共有を「リンクを知っている全員」にしておく
+- **アプリ本体の自動更新**：GitHub Releases の `update.json` を 1 日 1 回と、アプリを開いたときに確認。
+  新しい版があれば一覧の上に出る（通知も出す）。アプリ内でダウンロード → SHA-256・パッケージ名・版・署名を確かめて入れる
+
+## 中身の持ち方
+- 取り込んだファイルはアプリ内（`files/items/`）にコピーして持つ。元が消えても表示は残る
+- 設定は `files/store.json`（掲示物・ウィジェットの設定・アプリの設定）
+- 元を読む権限が取れなかったファイルは「取り込んだコピー」になり、自動更新しない
+
+## 作り
+- Kotlin ＋ Jetpack Compose。minSdk 26（Android 8.0）/ targetSdk 36
+- ウィジェット：AppWidgetProvider ＋ RemoteViews。ウィジェットの大きさに合わせて 1 枚絵を描いて渡す
+- PDF：Android 標準の PdfRenderer。画像：BitmapFactory ＋ ExifInterface（向きの補正）
+- 定期処理：WorkManager
+- パッケージ名：`io.github.barista9409.keijiban`（デバッグ版は `.debug` 付き。アプリ内更新はリリース版だけ）
+
+## ビルド
+```
+./gradlew assembleDebug testDebugUnitTest
+```
+
+## リリース
+1. GitHub の Actions →「Release」→「Run workflow」。`version`（例 `0.1.0`）と `notes`（変更点）を入れる
+2. ワークフローがテスト → 署名付き APK を作り、Release `v<版>` を作る
+   - versionCode は `主×10000＋副×100＋修正`（副・修正は 99 まで）
+   - 置かれるファイル：`keijiban-<版>.apk`、`keijiban-<版>.apk.sha256`、`keijiban.apk`（いつも同じ名前）、`update.json`
+   - 署名鍵の指紋が違うと止まる
+3. アプリは `https://github.com/Barista9409/keijiban/releases/latest/download/update.json` を見て更新する
+4. 最新版の直リンク：`https://github.com/Barista9409/keijiban/releases/latest/download/keijiban.apk`
+
+必要な Secrets（Settings → Secrets and variables → Actions → Repository secrets）：
+`KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`
+
+## ライセンス・外部データ
+- AndroidX（Compose、Material3、WorkManager、ExifInterface ほか）、Kotlin コルーチン：Apache License 2.0
+- テスト：JUnit 4（EPL 1.0）
