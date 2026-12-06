@@ -66,9 +66,6 @@ class BoardWidgetProvider : AppWidgetProvider() {
             val dy = if (intent.hasExtra(EXTRA_DY)) intent.getIntExtra(EXTRA_DY, 0) else null
             Store.get(context).updateItem(itemId) { it.copy(viewState = HtmlRenderer.modifyState(it.viewState, inputs, dy)) }
             val ids = Widgets.allIds(context).filter { Store.get(context).current().widget(it)?.itemId == itemId }.toIntArray()
-            // 描き直しには少しかかるので、押せたことが分かるように先に「…」を出す
-            val busy = RemoteViews(context.packageName, R.layout.widget_board).apply { setTextViewText(R.id.bar_tab, "…") }
-            ids.forEach { AppWidgetManager.getInstance(context).partiallyUpdateAppWidget(it, busy) }
             Widgets.renderAsync(context, ids, goAsync())
             return
         }
@@ -123,10 +120,9 @@ object Widgets {
         val state = store.current()
         val config = state.widget(widgetId)
         val item = state.item(config?.itemId)
-        val views = RemoteViews(context.packageName, R.layout.widget_board)
-        views.setViewVisibility(R.id.widget_bar, View.GONE)
-
         if (config == null || item == null) {
+            val views = RemoteViews(context.packageName, R.layout.widget_board)
+            views.setViewVisibility(R.id.widget_bar, View.GONE)
             views.setViewVisibility(R.id.widget_image, View.GONE)
             views.setViewVisibility(R.id.widget_title, View.GONE)
             views.setViewVisibility(R.id.widget_empty, View.VISIBLE)
@@ -135,9 +131,56 @@ object Widgets {
             return
         }
 
+        val sizes = targetSizes(context, manager.getAppWidgetOptions(widgetId))
+        // ビットマップは全部あわせて「画面の 1.5 倍の面積」までなので、余裕をもって画面 1 枚分に抑える
+        val dm = context.resources.displayMetrics
+        val total = sizes.sumOf { (it.width * it.height * dm.density * dm.density).toDouble() }.toFloat()
+        val k = minOf(1f, sqrt(dm.widthPixels.toFloat() * dm.heightPixels / total))
+
+        val built = ArrayList<Pair<android.util.SizeF, RemoteViews>>()
+        var failed = false
+        for (size in sizes) {
+            val v = buildViews(context, widgetId, config, item, size, k)
+            if (v == null) failed = true else built += size to v
+        }
+        if (failed) {
+            // 描けなかったときは、前に描けた絵を残す（初めてのときだけ案内を出す）
+            if (prefs(context).getString("ok_$widgetId", null) == item.id) return
+            val v = RemoteViews(context.packageName, R.layout.widget_board)
+            v.setViewVisibility(R.id.widget_bar, View.GONE)
+            v.setViewVisibility(R.id.widget_image, View.GONE)
+            v.setViewVisibility(R.id.widget_empty, View.VISIBLE)
+            v.setTextViewText(R.id.widget_empty, "表示できませんでした\nタップして設定")
+            v.setViewVisibility(R.id.widget_title, View.GONE)
+            v.setOnClickPendingIntent(R.id.widget_content, configureIntent(context, widgetId))
+            manager.updateAppWidget(widgetId, v)
+            return
+        }
+        val views = if (Build.VERSION.SDK_INT >= 31 && built.size > 1) {
+            // 縦向き・横向きなど、ホームアプリが使う大きさごとに絵を用意する。どれを出すかはホームアプリが選ぶ
+            RemoteViews(built.toMap())
+        } else {
+            built.first().second
+        }
+        manager.updateAppWidget(widgetId, views)
+        prefs(context).edit().putString("ok_$widgetId", item.id).apply()
+    }
+
+    private fun prefs(context: Context) = context.getSharedPreferences("widgets", Context.MODE_PRIVATE)
+
+    /** 大きさ 1 つぶんの見た目を作る。描けなかったら null */
+    private suspend fun buildViews(
+        context: Context, widgetId: Int, config: WidgetConfig, item: Item, size: android.util.SizeF, k: Float,
+    ): RemoteViews? {
         val density = context.resources.displayMetrics.density
-        val (w, fullH, k) = pixelSize(context, manager.getAppWidgetOptions(widgetId))
-        val radius = if (config.rounded) 16f * density * k else 0f
+        val w = (size.width * density * k).roundToInt().coerceAtLeast(1)
+        val fullH = (size.height * density * k).roundToInt().coerceAtLeast(1)
+        // 角の丸め：Android 12 以降はウィジェット全体を切り抜く（絵と操作ボタンの帯がぴったり収まる）。それより前は絵の角を丸める
+        val clip = Build.VERSION.SDK_INT >= 31
+        val layout = if (clip && config.rounded) R.layout.widget_board_rounded else R.layout.widget_board
+        val views = RemoteViews(context.packageName, layout)
+        views.setViewVisibility(R.id.widget_bar, View.GONE)
+        val radius = if (config.rounded && !clip) 16f * density * k else 0f
         val controls = item.type == DocType.HTML && config.showControls
         // 操作ボタンの帯のぶんだけ、絵を低くする
         val barPx = if (controls) (context.resources.getDimension(R.dimen.widget_bar_height) * k).roundToInt() else 0
@@ -147,7 +190,7 @@ object Widgets {
         val bitmap = try {
             if (item.type == DocType.HTML) {
                 HtmlRenderer.render(
-                    context, item, store.fileOf(item), w, h,
+                    context, item, Store.get(context).fileOf(item), w, h,
                     scale = config.textSize.scale * k, followViewer = config.followViewer,
                     cornerRadiusPx = radius, roundBottom = !controls,
                 )?.also { info = it.info }?.bitmap
@@ -167,19 +210,15 @@ object Widgets {
         } catch (e: Throwable) {
             Log.w(TAG, "render failed", e)
             null
-        }
-        views.setViewVisibility(R.id.widget_empty, if (bitmap == null) View.VISIBLE else View.GONE)
-        views.setViewVisibility(R.id.widget_image, if (bitmap == null) View.GONE else View.VISIBLE)
-        if (bitmap != null) views.setImageViewBitmap(R.id.widget_image, bitmap)
-        else views.setTextViewText(R.id.widget_empty, "表示できませんでした\nタップして設定")
+        } ?: return null
+        views.setViewVisibility(R.id.widget_empty, View.GONE)
+        views.setViewVisibility(R.id.widget_image, View.VISIBLE)
+        views.setImageViewBitmap(R.id.widget_image, bitmap)
         views.setViewVisibility(R.id.widget_title, if (config.showTitle) View.VISIBLE else View.GONE)
         views.setTextViewText(R.id.widget_title, item.title)
-        views.setOnClickPendingIntent(
-            R.id.widget_content,
-            if (bitmap == null) configureIntent(context, widgetId) else viewerIntent(context, widgetId, item.id, config),
-        )
-        if (controls && bitmap != null) bindControls(context, views, widgetId, item, info)
-        manager.updateAppWidget(widgetId, views)
+        views.setOnClickPendingIntent(R.id.widget_content, viewerIntent(context, widgetId, item.id, config))
+        if (controls) bindControls(context, views, widgetId, item, info)
+        return views
     }
 
     /** 操作ボタン：◀ タブ ▶ と ▲ ▼ */
@@ -230,35 +269,23 @@ object Widgets {
     }
 
     /**
-     * ウィジェットの今の大きさ（ピクセル）と縮小率。
-     * ビットマップの上限に収まるように小さくしたときは、縮小率が 1 より小さくなる
+     * 絵を用意する大きさ（dp）。Android 12 以降はホームアプリが教えてくれる実際の大きさ（縦向き用・横向き用など）を全部使う。
+     * それより前は最小・最大の大きさから、今の向きに合うものを推測する
      */
-    private fun pixelSize(context: Context, options: Bundle): Triple<Int, Int, Float> {
-        val dm = context.resources.displayMetrics
+    private fun targetSizes(context: Context, options: Bundle): List<android.util.SizeF> {
+        exactSizes(options)?.let { list ->
+            // 同じ大きさがあれば 1 つにまとめる。多すぎるときは 2 つまで（縦長・横長）
+            val uniq = list.distinctBy { it.width.roundToInt() to it.height.roundToInt() }
+            return if (uniq.size <= 2) uniq else listOf(uniq.minBy { it.width / it.height }, uniq.maxBy { it.width / it.height })
+        }
         val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
         val maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH)
         val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
         val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
-        var wDp = ((if (landscape) maxW else minW).takeIf { it > 0 } ?: 160).toFloat()
-        var hDp = ((if (landscape) minH else maxH).takeIf { it > 0 } ?: 160).toFloat()
-        // Android 12 以降は、ホームアプリが実際の大きさを教えてくれる（縦向き用・横向き用など複数）。
-        // 今の向きに合うもの（縦なら縦長のほう）を使う。最小・最大からの推測より正確
-        exactSizes(options)?.let { sizes ->
-            val pick = if (landscape) sizes.maxBy { it.width / it.height } else sizes.minBy { it.width / it.height }
-            wDp = pick.width
-            hDp = pick.height
-        }
-        var w = wDp * dm.density
-        var h = hDp * dm.density
-        var k = 1f
-        // RemoteViews のビットマップは「画面の 1.5 倍の面積」までなので、余裕をもって画面 1 枚分に抑える
-        val limit = dm.widthPixels.toFloat() * dm.heightPixels
-        if (w * h > limit) {
-            k = sqrt(limit / (w * h))
-            w *= k; h *= k
-        }
-        return Triple(w.roundToInt(), h.roundToInt(), k)
+        val wDp = (if (landscape) maxW else minW).takeIf { it > 0 } ?: 160
+        val hDp = (if (landscape) minH else maxH).takeIf { it > 0 } ?: 160
+        return listOf(android.util.SizeF(wDp.toFloat(), hDp.toFloat()))
     }
 
     /** Android 12 以降：ウィジェットの実際の大きさ（dp）の一覧 */

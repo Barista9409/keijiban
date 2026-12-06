@@ -143,9 +143,10 @@ object HtmlRenderer {
 
     /**
      * 状態を戻す JavaScript。
-     * mode: "scroll"=ビューア（その位置へスクロール）、"shift"=ウィジェット（覚えた位置を先頭にする）、
-     * "shift0"=ウィジェット（ページの先頭から）。dy（ウィジェットの ▲▼ で動かした量）はどれでも足す。
-     * 戻り値は JSON：y=表示の先頭、max=動かせる最大、h=表示の高さ、g=タブ（最初のラジオボタンの組）、i=今の選択
+     * mode: "scroll"=覚えた位置へスクロール（ビューア・ウィジェット）、"shift0"=ページの先頭から（ウィジェット）。
+     * dy（ウィジェットの ▲▼ で動かした量）はどちらでも足す。
+     * 本当にスクロールするので、固定の見出し（sticky）もビューアと同じに見える。
+     * 戻り値は JSON：y=表示の先頭、max=動かせる最大、h=表示の高さ、w=表示の幅（CSS px）、g=タブ（最初のラジオボタンの組）、i=今の選択
      */
     fun restoreJs(state: String?, mode: String): String {
         val s = state?.takeIf { it.isNotBlank() && runCatching { JSONObject(it) }.isSuccess } ?: "{}"
@@ -165,14 +166,12 @@ object HtmlRenderer {
   var y=0, el=null;
   if(mode!='shift0' && s.a){ try{ el=document.querySelector(s.a); }catch(e){} }
   if(el && el.getClientRects().length){
-    var top=el.getBoundingClientRect().top+scrollY;
-    y = mode=='scroll' ? top-(s.o||0) : top-4;
+    y=el.getBoundingClientRect().top+scrollY-(s.o||0);
   }
   y += (s.dy||0);
   var max=Math.max(0, document.documentElement.scrollHeight-innerHeight);
   y=Math.round(Math.max(0, Math.min(y, max)));
-  if(mode=='scroll') window.scrollTo(0,y);
-  else if(y>0){ document.body.style.position='relative'; document.body.style.top=(-y)+'px'; }
+  window.scrollTo(0,y);
   var groups={}, order=[];
   for(var k=0;k<ins.length;k++){
     var e=ins[k]; if(e.type!='radio'||!e.name) continue;
@@ -185,7 +184,7 @@ object HtmlRenderer {
     var o=groups[order[n]];
     if(o.length>=2 && o.every(function(x){return x.l;})){ g=o; break; }
   }
-  return JSON.stringify({y:y,max:max,h:innerHeight,g:g,i:[].map.call(ins,function(e){return e.checked?1:0;})});
+  return JSON.stringify({y:y,max:max,h:innerHeight,w:innerWidth,g:g,i:[].map.call(ins,function(e){return e.checked?1:0;})});
 })($s, '$mode')"""
     }
 
@@ -209,6 +208,8 @@ object HtmlRenderer {
         /** タブ：表示名と、それを選んだときの選択の並び */
         val tabs: List<Pair<String, IntArray>>,
         val currentTab: Int,
+        /** 表示の幅（CSS px） */
+        val width: Int = 0,
     ) {
         companion object {
             fun parse(json: String?): PageInfo? = try {
@@ -227,7 +228,7 @@ object HtmlRenderer {
                         if (m.optInt("c") == 1) current = n
                     }
                 }
-                PageInfo(o.optInt("y"), o.optInt("max"), o.optInt("h"), tabs, current)
+                PageInfo(o.optInt("y"), o.optInt("max"), o.optInt("h"), tabs, current, o.optInt("w"))
             } catch (e: Exception) {
                 null
             }
@@ -247,7 +248,7 @@ object HtmlRenderer {
         scale: Float, followViewer: Boolean, cornerRadiusPx: Float, roundBottom: Boolean = true,
     ): Result? = mutex.withLock {
         withContext(Dispatchers.Main) {
-            withTimeoutOrNull(9_000) { renderOnMain(context, item, file, w, h, scale, followViewer, cornerRadiusPx, roundBottom) }
+            withTimeoutOrNull(15_000) { renderOnMain(context, item, file, w, h, scale, followViewer, cornerRadiusPx, roundBottom) }
         }
     }
 
@@ -289,11 +290,15 @@ object HtmlRenderer {
         client.onFinished = onFinished@{ view ->
             if (started) return@onFinished
             started = true
-            view.evaluateJavascript(restoreJs(item.viewState, if (followViewer) "shift" else "shift0")) { raw ->
+            view.evaluateJavascript(restoreJs(item.viewState, if (followViewer) "scroll" else "shift0")) { raw ->
                 val info = try {
                     PageInfo.parse(org.json.JSONArray("[$raw]").getString(0))
                 } catch (e: Exception) {
                     null
+                }
+                // 画面に出していない WebView は JavaScript のスクロールが View に届かないことがあるので、こちらでも動かす
+                if (info != null && info.y > 0 && info.width > 0) {
+                    view.scrollTo(0, (info.y.toFloat() * lw / info.width).roundToInt())
                 }
                 // 組み直しと描画を待ってから写す。まだ真っ白なら、もう少し待って写し直す
                 fun capture(attempt: Int) {

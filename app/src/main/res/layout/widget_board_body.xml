@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ウィジェットの中身（絵と操作ボタンの帯）。widget_board と widget_board_rounded から使う -->
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <FrameLayout
+        android:id="@+id/widget_content"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <ImageView
+            android:id="@+id/widget_image"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@string/widget_label"
+            android:scaleType="fitXY" />
+
+        <TextView
+            android:id="@+id/widget_empty"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@drawable/widget_empty_bg"
+            android:gravity="center"
+            android:padding="8dp"
+            android:text="@string/widget_empty"
+            android:textColor="#FF5D4037"
+            android:textSize="13sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:background="#99000000"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:paddingStart="8dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="3dp"
+            android:textColor="#FFFFFFFF"
+            android:textSize="12sp"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- HTML の操作ボタン（タブの切り替えと上下の移動） -->
+    <LinearLayout
+        android:id="@+id/widget_bar"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/widget_bar_height"
+        android:background="@drawable/widget_bar_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/bar_prev"
+            style="@style/WidgetBarButton"
+            android:contentDescription="前のタブ"
+            android:text="◀" />
+
+        <TextView
+            android:id="@+id/bar_tab"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="1"
+            android:textColor="#FFFFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/bar_next"
+            style="@style/WidgetBarButton"
+            android:contentDescription="次のタブ"
+            android:text="▶" />
+
+        <TextView
+            android:id="@+id/bar_up"
+            style="@style/WidgetBarButton"
+            android:contentDescription="上へ"
+            android:text="▲" />
+
+        <TextView
+            android:id="@+id/bar_down"
+            style="@style/WidgetBarButton"
+            android:contentDescription="下へ"
+            android:text="▼" />
+    </LinearLayout>
+</merge>
