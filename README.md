@@ -5,8 +5,8 @@
 
 ## できること
 - **ウィジェット**：何個でも置ける。大きさは自由（長押し → 端をドラッグ）。1 つのウィジェットに 1 ファイル
-  - 収め方：全体を表示／枠いっぱい（中央を切り取る）。全体を表示のときの寄せる位置（上・左／中央／下・右）、背景（白／黒／透明）、角の丸み、名前の表示
-  - PDF は表示するページを選べる
+  - 写真：収め方（全体を表示／枠いっぱい＝中央を切り取る）、全体を表示のときの寄せる位置（上・左／中央／下・右）、背景（白／黒／透明）、角の丸み、名前の表示
+  - PDF：全ページを縦に並べたリスト。指でスクロールでき、タップでビューアが開く。最初に出すページ・背景（ページのすき間の色）・角の丸みを選べる
   - 置くときに設定画面が開く。あとから長押し →「設定」（Android 12 以降）、または空のウィジェットをタップで設定し直せる
   - アプリの一覧から「ホーム画面に置く」でも置ける
 - **HTML の掲示物**（予定表など、1 ファイルで完結したページ）
@@ -44,7 +44,8 @@
 - Kotlin ＋ Jetpack Compose。minSdk 26（Android 8.0）/ targetSdk 36
 - ウィジェット：AppWidgetProvider ＋ RemoteViews。
   **ホームアプリが知らせる大きさ（OPTION_APPWIDGET_SIZES など）は実物と大きくずれることがある**（実機で確認）ので、形をそれに合わせた絵は作らない
-  - 写真・PDF：文書そのものの形（余白なし）の絵を渡し、収め方は ImageView の scaleType（fitStart / fitCenter / fitEnd / centerCrop）に任せる。余りはウィジェットの背景の色
+  - 写真：写真そのものの形（余白なし）の絵を渡し、収め方は ImageView の scaleType（fitStart / fitCenter / fitEnd / centerCrop）に任せる。余りはウィジェットの背景の色
+  - PDF：全ページを幅 w で縦に並べ（すき間は幅の 2%）、HTML と同じ帯のリストにする（`PdfStrips`）。最初に出すページの帯から先に描く
   - HTML：ページ全体を幅 w（ホームアプリが知らせる幅）で縦長に描き、高さ w/8 の帯に切って `files/widgets/<ID>/` に PNG で書き出す。
     ListView（RemoteViewsService = `StripService`）に並べ、帯の ImageView は adjustViewBounds で幅から高さを決める（ゆがまない）。
     タップは setPendingIntentTemplate（ビューアを開く）＋ 帯ごとの fill-in intent

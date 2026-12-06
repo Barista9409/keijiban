@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- HTML のウィジェットの中身。ページを横長の帯に切ってリストに並べる（指でスクロールでき、タップするとビューアで開く） -->
+<!-- HTML・PDF のウィジェットの中身。ページを横長の帯に切ってリストに並べる（指でスクロールでき、タップするとビューアで開く） -->
 <merge xmlns:android="http://schemas.android.com/apk/res/android">
 
     <FrameLayout
+        android:id="@+id/list_frame"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="#FFFFFFFF">

@@ -165,24 +165,33 @@ private fun ConfigureScreen(widgetId: Int, aspect: Float, widgetWidthDp: Int, on
                     ToggleRow("ビューアで最後に見ていた所から表示する", config.followViewer) { config = config.copy(followViewer = it) }
                     Text(
                         "タブの選択や開いた項目は、ビューアで最後に見ていた状態になります（オフにするとページの先頭から）。" +
-                            "操作ボタンでタブを切り替えたり上下に動かしたりすると、ビューアを開いたときも同じ状態になります。",
+                            "ウィジェットは指でスクロールでき、タップするとビューアで開きます。",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     OutlinedButton(onClick = {
                         context.startActivity(ViewerActivity.intent(context, selected.id))
                     }) { Text("ビューアで開いて、表示する所を選ぶ") }
                 } else {
-                    Text("収め方", style = MaterialTheme.typography.titleSmall)
-                    Chips(FitMode.entries, config.fit, { it.label }) { config = config.copy(fit = it) }
-                    Text("寄せる位置", style = MaterialTheme.typography.titleSmall)
-                    Chips(Align.entries, config.align, { it.label }) { config = config.copy(align = it) }
+                    if (selected.type == DocType.PDF) {
+                        Text(
+                            "ウィジェットには全ページが縦に並び、指でスクロールできます。タップするとビューアで開きます。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        Text("収め方", style = MaterialTheme.typography.titleSmall)
+                        Chips(FitMode.entries, config.fit, { it.label }) { config = config.copy(fit = it) }
+                        Text("寄せる位置", style = MaterialTheme.typography.titleSmall)
+                        Chips(Align.entries, config.align, { it.label }) { config = config.copy(align = it) }
+                    }
                     Text("背景", style = MaterialTheme.typography.titleSmall)
                     Chips(Background.entries, config.background, { it.label }) { config = config.copy(background = it) }
                 }
                 ToggleRow("角を丸くする", config.rounded) { config = config.copy(rounded = it) }
-                ToggleRow("名前を表示する", config.showTitle) { config = config.copy(showTitle = it) }
+                if (selected.type == DocType.IMAGE) {
+                    ToggleRow("名前を表示する", config.showTitle) { config = config.copy(showTitle = it) }
+                }
                 if (selected.type == DocType.PDF && selected.pageCount > 1) {
-                    Text("表示するページ", style = MaterialTheme.typography.titleSmall)
+                    Text("最初に出すページ", style = MaterialTheme.typography.titleSmall)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(enabled = config.page > 0, onClick = { config = config.copy(page = config.page - 1) }) { Text("−") }
                         Text("${config.page + 1} / ${selected.pageCount}", Modifier.padding(horizontal = 16.dp))

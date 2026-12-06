@@ -22,6 +22,7 @@ import io.github.barista9409.keijiban.data.Store
 import io.github.barista9409.keijiban.data.WidgetConfig
 import io.github.barista9409.keijiban.render.DocRenderer
 import io.github.barista9409.keijiban.render.HtmlRenderer
+import io.github.barista9409.keijiban.render.PdfStrips
 import io.github.barista9409.keijiban.ui.ConfigureActivity
 import io.github.barista9409.keijiban.ui.viewer.ViewerActivity
 import kotlinx.coroutines.CoroutineScope
@@ -98,7 +99,7 @@ object Widgets {
         val app = context.applicationContext
         scope.launch {
             try {
-                mutex.withLock { ids.forEach { renderNow(app, it, Scroll.ANCHOR) } }
+                mutex.withLock { ids.forEach { renderNow(app, it) } }
             } finally {
                 pending?.finish()
             }
@@ -106,16 +107,10 @@ object Widgets {
     }
 
     suspend fun render(context: Context, widgetId: Int) = withContext(Dispatchers.Default) {
-        mutex.withLock { renderNow(context, widgetId, Scroll.ANCHOR) }
+        mutex.withLock { renderNow(context, widgetId) }
     }
 
-    /** HTML のリストをどこへスクロールするか */
-    private enum class Scroll {
-        /** ビューアで最後に見ていた所（「最後に見ていた所から」がオフなら先頭） */
-        ANCHOR,
-    }
-
-    private suspend fun renderNow(context: Context, widgetId: Int, scroll: Scroll) {
+    private suspend fun renderNow(context: Context, widgetId: Int) {
         val manager = AppWidgetManager.getInstance(context)
         val state = Store.get(context).current()
         val config = state.widget(widgetId)
@@ -125,8 +120,11 @@ object Widgets {
             return
         }
         try {
-            if (item.type == DocType.HTML) renderHtml(context, widgetId, config, item, scroll)
-            else renderDocument(context, widgetId, config, item)
+            when (item.type) {
+                DocType.HTML -> renderHtml(context, widgetId, config, item)
+                DocType.PDF -> renderPdf(context, widgetId, config, item)
+                DocType.IMAGE -> renderDocument(context, widgetId, config, item)
+            }
         } catch (e: Throwable) {
             Log.w(TAG, "render failed", e)
             showFailure(context, widgetId, item)
@@ -156,10 +154,10 @@ object Widgets {
     /** 角を丸くするか（Android 12 以降はウィジェット全体を切り抜く） */
     private fun rounded(config: WidgetConfig) = config.rounded && Build.VERSION.SDK_INT >= 31
 
-    // ---------- 写真・PDF ----------
+    // ---------- 写真 ----------
 
     /**
-     * 写真・PDF：文書そのものの形の絵を渡し、収め方は ImageView に任せる。
+     * 写真：写真そのものの形の絵を渡し、収め方は ImageView に任せる。
      * ホームアプリが知らせる大きさは実物とずれることがあるので、形を合わせた絵は作らない
      */
     private suspend fun renderDocument(context: Context, widgetId: Int, config: WidgetConfig, item: Item) {
@@ -195,71 +193,118 @@ object Widgets {
 
     // ---------- HTML ----------
 
+    // ---------- スクロールできるリスト（HTML・PDF） ----------
+
+    /** リストの幅（ピクセル）と帯の高さ */
+    private fun listSize(context: Context, widgetId: Int): Pair<Int, Int> {
+        val dm = context.resources.displayMetrics
+        val size = widgetSize(context, AppWidgetManager.getInstance(context).getAppWidgetOptions(widgetId))
+        val w = (size.width * dm.density).roundToInt().coerceIn(1, maxOf(dm.widthPixels, dm.heightPixels))
+        return w to (w.toFloat() / STRIP_COLS).roundToInt().coerceAtLeast(8)
+    }
+
+    /**
+     * 帯を並べたリストをウィジェットに出す。position があればその帯までスクロールする。
+     * タップはどこでもビューアで開く
+     */
+    private fun showList(
+        context: Context, widgetId: Int, config: WidgetConfig, item: Item, meta: StripStore.Meta,
+        position: Int?, background: Int,
+    ) {
+        val manager = AppWidgetManager.getInstance(context)
+        StripStore.commit(context, widgetId, meta)
+        val layout = if (rounded(config)) R.layout.widget_html_rounded else R.layout.widget_html
+        val views = RemoteViews(context.packageName, layout)
+        val service = Intent(context, StripService::class.java)
+            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            .setData(Uri.parse("keijiban://strips/$widgetId"))
+        @Suppress("DEPRECATION")
+        views.setRemoteAdapter(R.id.html_list, service)
+        views.setEmptyView(R.id.html_list, R.id.html_empty)
+        views.setInt(R.id.list_frame, "setBackgroundColor", background)
+        // リストの項目のタップは、この共通の intent で受ける
+        views.setPendingIntentTemplate(
+            R.id.html_list,
+            PendingIntent.getActivity(
+                context, 300_000 + widgetId,
+                ViewerActivity.intent(context, item.id, config.page)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            ),
+        )
+        views.setOnClickPendingIntent(R.id.html_empty, viewerIntent(context, widgetId, item.id, config.page))
+        if (position != null) views.setScrollPosition(R.id.html_list, position)
+        manager.updateAppWidget(widgetId, views)
+        manager.notifyAppWidgetViewDataChanged(widgetId, R.id.html_list)
+        markOk(context, widgetId, item)
+        if (position != null) {
+            // 帯を読み込み直したあとにも、もう一度位置を合わせる（描き足しは待たない）
+            scope.launch {
+                delay(400)
+                val again = RemoteViews(context.packageName, layout)
+                again.setScrollPosition(R.id.html_list, position)
+                manager.partiallyUpdateAppWidget(widgetId, again)
+            }
+        }
+    }
+
+    /** 帯を描き終えたあと：描き足した帯を読み込み直させ、古い帯を消す */
+    private fun finishList(context: Context, widgetId: Int) {
+        AppWidgetManager.getInstance(context).notifyAppWidgetViewDataChanged(widgetId, R.id.html_list)
+        StripStore.cleanup(context, widgetId)
+    }
+
     /**
      * HTML：ページ全体を横長の帯に切って、スクロールできるリストに並べる。
      * 帯の高さは ImageView が幅から決めるので、ホームアプリが知らせる大きさが実物と違っても、形はゆがまない。
-     * 指でスクロールでき、タップするとビューアで開く
+     * 見ていた所の帯が書けた時点でウィジェットに出し、残りの帯はあとから描き足す
      */
-    private suspend fun renderHtml(
-        context: Context, widgetId: Int, config: WidgetConfig, item: Item, scroll: Scroll,
-    ): HtmlRenderer.LongResult? {
-        val manager = AppWidgetManager.getInstance(context)
-        val dm = context.resources.displayMetrics
-        val size = widgetSize(context, manager.getAppWidgetOptions(widgetId))
-        val w = (size.width * dm.density).roundToInt().coerceIn(1, maxOf(dm.widthPixels, dm.heightPixels))
-        val stripH = (w.toFloat() / STRIP_COLS).roundToInt().coerceAtLeast(8)
+    private suspend fun renderHtml(context: Context, widgetId: Int, config: WidgetConfig, item: Item) {
+        val (w, stripH) = listSize(context, widgetId)
         val dir = StripStore.newDir(context, widgetId)
-        val layout = if (rounded(config)) R.layout.widget_html_rounded else R.layout.widget_html
-        // 見ていた所の帯が書けた時点でウィジェットに出す（残りの帯は、あとから描き足して読み込み直させる）
         val result = HtmlRenderer.renderLong(
             context, item, Store.get(context).fileOf(item), w, stripH,
             scale = config.textSize.scale, followViewer = config.followViewer, dir = dir,
         ) { first ->
-            StripStore.commit(
-                context, widgetId,
+            showList(
+                context, widgetId, config, item,
                 StripStore.Meta(dir.name, first.strips, first.stripH, first.width, first.cssPerPx, item.id, item.fileName),
+                position = first.anchorStrip, background = 0xFFFFFFFF.toInt(),
             )
-            val views = RemoteViews(context.packageName, layout)
-            val service = Intent(context, StripService::class.java)
-                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                .setData(Uri.parse("keijiban://strips/$widgetId"))
-            @Suppress("DEPRECATION")
-            views.setRemoteAdapter(R.id.html_list, service)
-            views.setEmptyView(R.id.html_list, R.id.html_empty)
-            // どこをタップしてもビューアで開く（リストの項目のタップは、この共通の intent で受ける）
-            views.setPendingIntentTemplate(
-                R.id.html_list,
-                PendingIntent.getActivity(
-                    context, 300_000 + widgetId,
-                    ViewerActivity.intent(context, item.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-                ),
-            )
-            val position: Int? = if (scroll == Scroll.ANCHOR) first.anchorStrip else null
-            if (position != null) views.setScrollPosition(R.id.html_list, position)
-            manager.updateAppWidget(widgetId, views)
-            manager.notifyAppWidgetViewDataChanged(widgetId, R.id.html_list)
-            markOk(context, widgetId, item)
-            if (position != null) {
-                // 帯を読み込み直したあとにも、もう一度位置を合わせる（描き足しは待たない）
-                scope.launch {
-                    delay(400)
-                    val again = RemoteViews(context.packageName, layout)
-                    again.setScrollPosition(R.id.html_list, position)
-                    manager.partiallyUpdateAppWidget(widgetId, again)
-                }
-            }
         }
         if (result == null) {
             dir.deleteRecursively()
             showFailure(context, widgetId, item)
-            return null
+            return
         }
-        // 描き足した帯を読み込み直させる
-        manager.notifyAppWidgetViewDataChanged(widgetId, R.id.html_list)
-        StripStore.cleanup(context, widgetId)
-        return result
+        finishList(context, widgetId)
     }
+
+    /** PDF：全ページを縦に並べた帯のリスト。設定の「最初に出すページ」から出す */
+    private suspend fun renderPdf(context: Context, widgetId: Int, config: WidgetConfig, item: Item) {
+        val (w, stripH) = listSize(context, widgetId)
+        val dir = StripStore.newDir(context, widgetId)
+        val background = config.background.argb
+        val result = PdfStrips.render(
+            Store.get(context).fileOf(item), w, stripH, gapColor(background), config.page, dir,
+        ) { first ->
+            showList(
+                context, widgetId, config, item,
+                StripStore.Meta(dir.name, first.strips, first.stripH, first.width, 0f, item.id, item.fileName),
+                position = first.startStrip, background = background,
+            )
+        }
+        if (result == null) {
+            dir.deleteRecursively()
+            showFailure(context, widgetId, item)
+            return
+        }
+        finishList(context, widgetId)
+    }
+
+    /** ページとページのすき間の色（背景が透明なら薄い灰色） */
+    private fun gapColor(background: Int): Int =
+        if (android.graphics.Color.alpha(background) == 0) 0xFFE0E0E0.toInt() else background
 
     // ---------- 大きさ ----------
 
