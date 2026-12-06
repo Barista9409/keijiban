@@ -188,6 +188,32 @@ object HtmlRenderer {
 })($s, '$mode')"""
     }
 
+    /**
+     * ウィジェットでタップした場所（表示の中の割合 fx, fy）をクリックする JavaScript。
+     * 升目は粗いので、升目の中で中心にいちばん近い押せる要素（リンク・ボタン・タブなど）を選ぶ。
+     * 押せる要素がなければ、中心の要素をクリックする（ページが自分でクリックを拾っている場合のため）。
+     * ほかのページへのリンクはウィジェットでは開けないので "link" を返す
+     */
+    fun tapJs(fx: Float, fy: Float, cols: Int, rows: Int): String = """
+(function(fx,fy,cols,rows){
+  var x=fx*innerWidth, y=fy*innerHeight, cw=innerWidth/cols, ch=innerHeight/rows;
+  var sel='a[href],button,label,summary,input,select,[onclick],[role=button],[role=tab],[tabindex]';
+  var best=null, bd=1e9;
+  for(var i=-2;i<=2;i++) for(var j=-2;j<=2;j++){
+    var el=document.elementFromPoint(x+i*cw/5, y+j*ch/5); if(!el) continue;
+    var c=el.closest(sel); if(!c) continue;
+    var d=i*i+j*j; if(d<bd){ bd=d; best=c; }
+  }
+  if(best && best.tagName=='A'){
+    var h=best.getAttribute('href')||'';
+    if(h.charAt(0)!='#') return 'link';
+  }
+  if(!best) best=document.elementFromPoint(x,y);
+  if(!best) return 'none';
+  best.click();
+  return 'ok';
+})($fx,$fy,$cols,$rows)"""
+
     /** ウィジェットのボタンで状態を変える。inputs=新しい選択（タブを変えたときは位置を先頭に戻す）、dy=動かした量 */
     fun modifyState(state: String?, inputs: IntArray?, dy: Int?): String {
         val o = try { JSONObject(state ?: "{}") } catch (e: Exception) { JSONObject() }
@@ -250,6 +276,85 @@ object HtmlRenderer {
         withContext(Dispatchers.Main) {
             withTimeoutOrNull(15_000) { renderOnMain(context, item, file, w, h, scale, followViewer, cornerRadiusPx, roundBottom) }
         }
+    }
+
+    /**
+     * ウィジェットでのタップ：画面に出さない WebView でページを今の状態にし、その場所をクリックして、新しい状態を返す。
+     * w×h はウィジェットの絵の大きさ（ピクセル）、scale は描くときと同じ値。
+     * 戻り値：新しい状態（JSON）。変わらなかったときやほかのページへのリンクだったときは null
+     */
+    suspend fun tap(
+        context: Context, item: Item, file: File, w: Int, h: Int,
+        scale: Float, followViewer: Boolean, fx: Float, fy: Float, cols: Int, rows: Int,
+    ): String? = mutex.withLock {
+        withContext(Dispatchers.Main) {
+            withTimeoutOrNull(12_000) { tapOnMain(context, item, file, w, h, scale, followViewer, fx, fy, cols, rows) }
+        }
+    }
+
+    private suspend fun tapOnMain(
+        context: Context, item: Item, file: File, w: Int, h: Int,
+        scale: Float, followViewer: Boolean, fx: Float, fy: Float, cols: Int, rows: Int,
+    ): String? = suspendCancellableCoroutine { cont ->
+        val main = Handler(Looper.getMainLooper())
+        val web = WebView(context.applicationContext)
+        var done = false
+        fun finish(result: String?) {
+            if (done) return
+            done = true
+            web.stopLoading()
+            web.destroy()
+            if (cont.isActive) cont.resume(result)
+        }
+        cont.invokeOnCancellation { main.post { finish(null) } }
+        val lw = (w / scale).roundToInt().coerceAtLeast(1)
+        val lh = (h / scale).roundToInt().coerceAtLeast(1)
+        val client = configure(web, item, file, interactive = false)
+        web.measure(View.MeasureSpec.makeMeasureSpec(lw, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(lh, View.MeasureSpec.EXACTLY))
+        web.layout(0, 0, lw, lh)
+        var started = false
+        client.onFinished = onFinished@{ view ->
+            if (started) return@onFinished
+            started = true
+            view.evaluateJavascript(restoreJs(item.viewState, if (followViewer) "scroll" else "shift0")) {
+                main.postDelayed({
+                    if (done) return@postDelayed
+                    view.evaluateJavascript(tapJs(fx, fy, cols, rows)) { r ->
+                        if (r?.contains("ok") != true) return@evaluateJavascript finish(null)
+                        // 開いた・切り替わった結果が落ち着くのを待ってから、状態を取る
+                        main.postDelayed({
+                            if (done) return@postDelayed
+                            view.evaluateJavascript(CAPTURE_JS) { raw ->
+                                val json = try {
+                                    if (raw == null || raw == "null") null else org.json.JSONArray("[$raw]").getString(0)
+                                } catch (e: Exception) {
+                                    null
+                                }
+                                finish(json?.let { mergeTapState(item.viewState, it, followViewer) })
+                            }
+                        }, 500)
+                    }
+                }, 300)
+            }
+        }
+        web.loadUrl(pageUrl(item))
+    }
+
+    /**
+     * タップ後に取った状態を、今の状態に重ねる。
+     * 「最後に見ていた所から」なら位置も新しいものにする（▲▼ のずれは位置に含まれるので 0 に戻す）。
+     * 「ページの先頭から」なら位置（▲▼ のずれ）はそのまま
+     */
+    fun mergeTapState(old: String?, captured: String, followViewer: Boolean): String {
+        val o = try { JSONObject(old ?: "{}") } catch (e: Exception) { JSONObject() }
+        val c = JSONObject(captured)
+        o.put("i", c.opt("i")); o.put("d", c.opt("d"))
+        if (followViewer) {
+            if (c.isNull("a")) o.remove("a") else o.put("a", c.get("a"))
+            o.put("o", c.optDouble("o", 0.0))
+            o.put("dy", 0)
+        }
+        return o.toString()
     }
 
     /** 格子状に色を見て、全部同じ色なら「まだ描けていない」とみなす */

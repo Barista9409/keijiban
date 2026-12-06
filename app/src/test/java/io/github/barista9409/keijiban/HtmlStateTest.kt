@@ -42,4 +42,24 @@ class HtmlStateTest {
         // 状態がなくても使える
         assertEquals(10, JSONObject(HtmlRenderer.modifyState(null, null, 10)).getInt("dy"))
     }
+
+    @Test
+    fun tapState() {
+        val before = """{"i":[1,0],"d":[0],"a":"#m-1","o":10,"dy":50}"""
+        val captured = """{"i":[0,1],"d":[1],"a":"#m-2","o":-3}"""
+        // 最後に見ていた所から：選択も位置も新しくし、▲▼ のずれは 0 に戻す
+        val follow = JSONObject(HtmlRenderer.mergeTapState(before, captured, true))
+        assertEquals("[0,1]", follow.getJSONArray("i").toString())
+        assertEquals("[1]", follow.getJSONArray("d").toString())
+        assertEquals("#m-2", follow.getString("a"))
+        assertEquals(0, follow.getInt("dy"))
+        // ページの先頭から：選択だけ新しくし、位置はそのまま
+        val top = JSONObject(HtmlRenderer.mergeTapState(before, captured, false))
+        assertEquals("[0,1]", top.getJSONArray("i").toString())
+        assertEquals("#m-1", top.getString("a"))
+        assertEquals(50, top.getInt("dy"))
+        // 一番上で押したとき（位置なし）
+        val noAnchor = JSONObject(HtmlRenderer.mergeTapState(before, """{"i":[1,0],"d":[0],"a":null,"o":0}""", true))
+        assertFalse(noAnchor.has("a"))
+    }
 }
