@@ -48,6 +48,8 @@ import io.github.barista9409.keijiban.data.Item
 import io.github.barista9409.keijiban.data.Sources
 import io.github.barista9409.keijiban.data.Store
 import io.github.barista9409.keijiban.render.DocRenderer
+import io.github.barista9409.keijiban.render.Previews
+import io.github.barista9409.keijiban.data.TextSize
 import io.github.barista9409.keijiban.widget.Widgets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -119,7 +121,7 @@ fun rememberSourcePicker(replaceId: String? = null, onImported: (Item) -> Unit):
         )
     }
     return SourcePickerState(
-        pickFile = { launcher.launch(arrayOf("image/*", "application/pdf")) },
+        pickFile = { launcher.launch(arrayOf("image/*", "application/pdf", "text/html")) },
         askUrl = { urlDialog = true },
         busy = busy,
     )
@@ -141,7 +143,7 @@ private fun UrlDialog(onDismiss: () -> Unit, onOk: (String) -> Unit) {
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "写真や PDF の URL のほか、Google ドライブ・スプレッドシート・ドキュメントの共有リンクも使えます。" +
+                    "写真・PDF・HTML の URL のほか、Google ドライブ・スプレッドシート・ドキュメントの共有リンクも使えます。" +
                         "共有を「リンクを知っている全員」にしておいてください。元が更新されると、こちらも自動で新しくなります。",
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -159,16 +161,15 @@ private fun UrlDialog(onDismiss: () -> Unit, onOk: (String) -> Unit) {
 fun Thumbnail(item: Item, size: Dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val px = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
-    val bitmap by produceState<Bitmap?>(null, item.fileName, px) {
-        value = withContext(Dispatchers.IO) {
-            try {
-                DocRenderer.renderWidget(
-                    Store.get(context).fileOf(item), item.type, px, px,
-                    DocRenderer.WidgetStyle(fill = true, align = 0f, background = Background.WHITE.argb, cornerRadiusPx = 0f, page = 0),
-                )
-            } catch (e: Exception) {
-                null
-            }
+    val bitmap by produceState<Bitmap?>(null, item.fileName, item.viewState, px) {
+        value = try {
+            Previews.render(
+                context, item, px, px,
+                DocRenderer.WidgetStyle(fill = true, align = 0f, background = Background.WHITE.argb, cornerRadiusPx = 0f, page = 0),
+                textSize = TextSize.TINY, followViewer = false,
+            )
+        } catch (e: Exception) {
+            null
         }
     }
     Box(modifier.size(size).clip(RoundedCornerShape(8.dp)).background(Color(0xFFE0E0E0))) {

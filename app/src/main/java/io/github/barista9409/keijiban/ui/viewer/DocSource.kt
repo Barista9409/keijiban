@@ -39,6 +39,7 @@ interface DocSource : AutoCloseable {
         fun open(file: File, type: DocType): DocSource = when (type) {
             DocType.PDF -> PdfSource(file)
             DocType.IMAGE -> ImageSource(file)
+            DocType.HTML -> throw IllegalArgumentException("HTML は HtmlView で開く")
         }
     }
 }

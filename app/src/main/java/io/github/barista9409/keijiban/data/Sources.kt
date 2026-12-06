@@ -114,17 +114,21 @@ object Sources {
         val store = Store.get(context)
         val type = detectType(fetched.file) ?: run {
             fetched.file.delete()
-            throw IOException("写真か PDF ではありません（共有の設定やリンクを確かめてください）")
+            throw IOException("写真・PDF・HTML ではありません（共有の設定やリンクを確かめてください）")
         }
         val pages = when (type) {
             DocType.PDF -> pdfPageCount(fetched.file) ?: run {
                 fetched.file.delete(); throw IOException("PDF を開けませんでした")
             }
-            DocType.IMAGE -> 1
+            DocType.IMAGE, DocType.HTML -> 1
         }
         val old = replaceId?.let { store.current().item(it) }
         val id = old?.id ?: UUID.randomUUID().toString()
-        val ext = if (type == DocType.PDF) "pdf" else "img"
+        val ext = when (type) {
+            DocType.PDF -> "pdf"
+            DocType.HTML -> "html"
+            DocType.IMAGE -> "img"
+        }
         // 版ごとに名前を変える（開いているビューアやウィジェットの描画を壊さないため）
         val fileName = "$id-${fetched.sha256.take(12)}.$ext"
         val dest = File(store.itemsDir, fileName)
@@ -221,6 +225,7 @@ object Sources {
         val n = file.inputStream().use { it.read(head) }
         if (n <= 0) return null
         if (looksLikePdf(head, n)) return DocType.PDF
+        if (looksLikeHtml(head, n)) return DocType.HTML
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, opts)
         return if (opts.outWidth > 0 && opts.outHeight > 0) DocType.IMAGE else null
@@ -233,6 +238,24 @@ object Sources {
             if ((sig.indices).all { head[i + it] == sig[it] }) return true
         }
         return false
+    }
+
+    /** 先頭（BOM・空白・コメントを飛ばしたところ）が <!DOCTYPE html か <html なら HTML とみなす */
+    fun looksLikeHtml(head: ByteArray, n: Int): Boolean {
+        val text = String(head, 0, n, Charsets.ISO_8859_1).lowercase()
+        var i = if (text.startsWith("\u00ef\u00bb\u00bf")) 3 else 0
+        while (true) {
+            while (i < text.length && text[i].isWhitespace()) i++
+            if (text.startsWith("<!--", i)) {
+                val end = text.indexOf("-->", i)
+                if (end < 0) return false
+                i = end + 3
+                continue
+            }
+            break
+        }
+        return text.startsWith("<!doctype html", i) || text.startsWith("<html", i) ||
+            text.startsWith("<head", i) || text.startsWith("<meta", i)
     }
 
     private fun pdfPageCount(file: File): Int? = try {

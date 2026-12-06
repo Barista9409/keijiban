@@ -12,6 +12,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Row
@@ -114,6 +118,7 @@ private fun ViewerScreen(itemId: String, initialPage: Int, onClose: () -> Unit) 
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(item.fileName) {
         error = null
+        if (item.type == DocType.HTML) return@LaunchedEffect
         val opened = withContext(Dispatchers.IO) {
             try {
                 DocSource.open(store.fileOf(item), item.type)
@@ -135,9 +140,30 @@ private fun ViewerScreen(itemId: String, initialPage: Int, onClose: () -> Unit) 
     var reservedBottom by remember { mutableFloatStateOf(0f) }
     if (navBottom > reservedBottom) reservedBottom = navBottom
 
+    // HTML：閉じるとき・ほかの画面に移るときに、表示の状態を保存する（ウィジェットもその状態で描く）
+    val html = remember { HtmlHolder() }
+    val close: () -> Unit = if (item.type == DocType.HTML) ({ html.save(context, item.id) { onClose() } }) else onClose
+    if (item.type == DocType.HTML) {
+        BackHandler { close() }
+        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(lifecycle) {
+            val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_PAUSE) html.save(context, item.id) }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(Color(0xFF202020))) {
         val src = source
-        if (src != null) {
+        if (item.type == DocType.HTML) {
+            // ページの中のタップ（タブなど）を使うので、上のバーは出したまま、その下に表示する
+            HtmlView(
+                item, store.fileOf(item), html,
+                Modifier.fillMaxSize()
+                    .padding(top = with(density) { barHeight.toDp() })
+                    .navigationBarsPadding(),
+            )
+        } else if (src != null) {
             androidx.compose.runtime.key(src) {
                 ZoomableDocument(
                     source = src,
@@ -157,14 +183,14 @@ private fun ViewerScreen(itemId: String, initialPage: Int, onClose: () -> Unit) 
         }
 
         AnimatedVisibility(
-            showUi, enter = fadeIn(), exit = fadeOut(),
+            showUi || item.type == DocType.HTML, enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { if (it.height > 0) barHeight = it.height.toFloat() },
         ) {
             TopBar(
                 item = item,
                 pageText = if (item.pageCount > 1) "${page + 1} / ${item.pageCount}" else null,
                 refreshing = refreshing,
-                onBack = onClose,
+                onBack = close,
                 onRefresh = {
                     refreshing = true
                     scope.launch {
@@ -227,8 +253,11 @@ private fun TopBar(
 /** ほかのアプリで開く／共有する（分かりやすい名前のコピーを作って渡す） */
 private fun openWith(context: Context, file: File, item: Item, share: Boolean) {
     try {
-        val ext = if (item.type == DocType.PDF) "pdf" else "jpg"
-        val mime = if (item.type == DocType.PDF) "application/pdf" else "image/*"
+        val (ext, mime) = when (item.type) {
+            DocType.PDF -> "pdf" to "application/pdf"
+            DocType.HTML -> "html" to "text/html"
+            DocType.IMAGE -> "jpg" to "image/*"
+        }
         val dir = File(context.cacheDir, "share").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
         val safe = item.title.replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank { "keijiban" }
         val copy = File(dir, "$safe.$ext")

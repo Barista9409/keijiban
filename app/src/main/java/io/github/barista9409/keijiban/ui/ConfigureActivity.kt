@@ -64,7 +64,10 @@ import io.github.barista9409.keijiban.data.FitMode
 import io.github.barista9409.keijiban.data.Store
 import io.github.barista9409.keijiban.data.WidgetConfig
 import io.github.barista9409.keijiban.render.DocRenderer
+import io.github.barista9409.keijiban.render.Previews
+import io.github.barista9409.keijiban.data.TextSize
 import io.github.barista9409.keijiban.widget.Widgets
+import io.github.barista9409.keijiban.ui.viewer.ViewerActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,6 +94,7 @@ class ConfigureActivity : ComponentActivity() {
                 ConfigureScreen(
                     widgetId = widgetId,
                     aspect = aspect,
+                    widgetWidthDp = w,
                     onDone = {
                         setResult(Activity.RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId))
                         finish()
@@ -104,7 +108,7 @@ class ConfigureActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConfigureScreen(widgetId: Int, aspect: Float, onDone: () -> Unit, onCancel: () -> Unit) {
+private fun ConfigureScreen(widgetId: Int, aspect: Float, widgetWidthDp: Int, onDone: () -> Unit, onCancel: () -> Unit) {
     val context = LocalContext.current
     val store = remember { Store.get(context) }
     val state by store.state.collectAsState()
@@ -128,7 +132,7 @@ private fun ConfigureScreen(widgetId: Int, aspect: Float, onDone: () -> Unit, on
         ) {
             Text("貼るもの", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = picker.pickFile) { Text("写真・PDF を選ぶ") }
+                OutlinedButton(onClick = picker.pickFile) { Text("ファイルを選ぶ") }
                 OutlinedButton(onClick = picker.askUrl) { Text("URL から") }
             }
             if (state.items.isNotEmpty()) {
@@ -152,14 +156,28 @@ private fun ConfigureScreen(widgetId: Int, aspect: Float, onDone: () -> Unit, on
             if (selected != null) {
                 HorizontalDivider()
                 Text("見本", style = MaterialTheme.typography.titleMedium)
-                Preview(selected.fileName, selected.type, config, aspect)
+                Preview(selected.fileName, selected.type, config, aspect, widgetWidthDp)
 
-                Text("収め方", style = MaterialTheme.typography.titleSmall)
-                Chips(FitMode.entries, config.fit, { it.label }) { config = config.copy(fit = it) }
-                Text("寄せる位置", style = MaterialTheme.typography.titleSmall)
-                Chips(Align.entries, config.align, { it.label }) { config = config.copy(align = it) }
-                Text("背景", style = MaterialTheme.typography.titleSmall)
-                Chips(Background.entries, config.background, { it.label }) { config = config.copy(background = it) }
+                if (selected.type == DocType.HTML) {
+                    Text("文字の大きさ", style = MaterialTheme.typography.titleSmall)
+                    Chips(TextSize.entries, config.textSize, { it.label }) { config = config.copy(textSize = it) }
+                    ToggleRow("ビューアで最後に見ていた所から表示する", config.followViewer) { config = config.copy(followViewer = it) }
+                    Text(
+                        "タブの選択や開いた項目は、ビューアで最後に見ていた状態になります。" +
+                            "オフにするとページの先頭から表示します。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedButton(onClick = {
+                        context.startActivity(ViewerActivity.intent(context, selected.id))
+                    }) { Text("ビューアで開いて、表示する所を選ぶ") }
+                } else {
+                    Text("収め方", style = MaterialTheme.typography.titleSmall)
+                    Chips(FitMode.entries, config.fit, { it.label }) { config = config.copy(fit = it) }
+                    Text("寄せる位置", style = MaterialTheme.typography.titleSmall)
+                    Chips(Align.entries, config.align, { it.label }) { config = config.copy(align = it) }
+                    Text("背景", style = MaterialTheme.typography.titleSmall)
+                    Chips(Background.entries, config.background, { it.label }) { config = config.copy(background = it) }
+                }
                 ToggleRow("角を丸くする", config.rounded) { config = config.copy(rounded = it) }
                 ToggleRow("名前を表示する", config.showTitle) { config = config.copy(showTitle = it) }
                 if (selected.type == DocType.PDF && selected.pageCount > 1) {
@@ -209,24 +227,29 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 
 /** ウィジェットの見本（実際と同じ描き方） */
 @Composable
-private fun Preview(fileName: String, type: DocType, config: WidgetConfig, aspect: Float) {
+private fun Preview(fileName: String, type: DocType, config: WidgetConfig, aspect: Float, widgetWidthDp: Int) {
     val context = LocalContext.current
     val store = remember { Store.get(context) }
     val density = context.resources.displayMetrics.density
     val wPx = (220 * density * aspect.coerceAtMost(1.5f)).roundToInt()
     val hPx = (wPx / aspect).roundToInt()
-    val bitmap by produceState<Bitmap?>(null, fileName, config) {
-        value = withContext(Dispatchers.IO) {
+    val viewState = store.state.collectAsState().value.items.firstOrNull { it.fileName == fileName }?.viewState
+    val bitmap by produceState<Bitmap?>(null, fileName, config, viewState) {
+        value = run {
             try {
-                val item = store.current().items.firstOrNull { it.fileName == fileName } ?: return@withContext null
-                DocRenderer.renderWidget(
-                    store.fileOf(item), type, wPx, hPx,
+                val item = store.current().items.firstOrNull { it.fileName == fileName } ?: return@run null
+                Previews.render(
+                    context, item, wPx, hPx,
                     DocRenderer.WidgetStyle(
                         fill = config.fit == FitMode.FILL, align = config.align.fraction,
                         background = config.background.argb,
                         cornerRadiusPx = if (config.rounded) 16f * density else 0f,
                         page = config.page,
                     ),
+                    textSize = config.textSize,
+                    followViewer = config.followViewer,
+                    // 見本は実物より小さいので、同じ組み方になるように縮小率を渡す
+                    pixelScale = wPx / (widgetWidthDp * density),
                 )
             } catch (e: Exception) {
                 null

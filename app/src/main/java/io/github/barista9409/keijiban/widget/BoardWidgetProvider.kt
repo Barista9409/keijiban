@@ -16,6 +16,7 @@ import io.github.barista9409.keijiban.data.FitMode
 import io.github.barista9409.keijiban.data.Store
 import io.github.barista9409.keijiban.data.WidgetConfig
 import io.github.barista9409.keijiban.render.DocRenderer
+import io.github.barista9409.keijiban.render.Previews
 import io.github.barista9409.keijiban.ui.ConfigureActivity
 import io.github.barista9409.keijiban.ui.viewer.ViewerActivity
 import kotlinx.coroutines.CoroutineScope
@@ -96,7 +97,7 @@ object Widgets {
         renderNow(context, widgetId)
     }
 
-    private fun renderNow(context: Context, widgetId: Int) {
+    private suspend fun renderNow(context: Context, widgetId: Int) {
         val manager = AppWidgetManager.getInstance(context)
         val store = Store.get(context)
         val state = store.current()
@@ -115,8 +116,8 @@ object Widgets {
 
         val (w, h, k) = pixelSize(context, manager.getAppWidgetOptions(widgetId))
         val bitmap = try {
-            DocRenderer.renderWidget(
-                store.fileOf(item), item.type, w, h,
+            Previews.render(
+                context, item, w, h,
                 DocRenderer.WidgetStyle(
                     fill = config.fit == FitMode.FILL,
                     align = config.align.fraction,
@@ -124,6 +125,9 @@ object Widgets {
                     cornerRadiusPx = if (config.rounded) 16f * context.resources.displayMetrics.density * k else 0f,
                     page = config.page,
                 ),
+                textSize = config.textSize,
+                followViewer = config.followViewer,
+                pixelScale = k,
             )
         } catch (e: Throwable) {
             Log.w(TAG, "render failed", e)

@@ -164,7 +164,7 @@ private fun MainScreen() {
                     text = { Text("貼る") },
                 )
                 DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
-                    DropdownMenuItem(text = { Text("写真・PDF を選ぶ") }, onClick = { addMenu = false; picker.pickFile() })
+                    DropdownMenuItem(text = { Text("写真・PDF・HTML を選ぶ") }, onClick = { addMenu = false; picker.pickFile() })
                     DropdownMenuItem(text = { Text("URL から") }, onClick = { addMenu = false; picker.askUrl() })
                 }
             }
@@ -196,7 +196,7 @@ private fun EmptyGuide() {
         Text("まだ何も貼っていません", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(12.dp))
         Text(
-            "右下の「貼る」から写真や PDF を選ぶか、ホーム画面を長押し →「ウィジェット」→「掲示板」を置いてください。" +
+            "右下の「貼る」から写真・PDF・HTML を選ぶか、ホーム画面を長押し →「ウィジェット」→「掲示板」を置いてください。" +
                 "ウィジェットは長押しして端をドラッグすると、好きな大きさにできます。",
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -228,7 +228,11 @@ private fun ItemCard(item: Item, widgetCount: Int) {
                     SourceKind.URL -> "URL"
                     SourceKind.COPY -> "取り込んだコピー"
                 }
-                val type = if (item.type == DocType.PDF) "PDF ${item.pageCount} ページ" else "写真"
+                val type = when (item.type) {
+                    DocType.PDF -> "PDF ${item.pageCount} ページ"
+                    DocType.HTML -> "HTML"
+                    DocType.IMAGE -> "写真"
+                }
                 Text("$type・$kind・ウィジェット $widgetCount 個", style = MaterialTheme.typography.bodySmall)
                 Text(
                     "更新 ${formatTime(item.updatedAt)}" + if (item.canRefresh) "（確認 ${formatTime(item.checkedAt)}${if (!item.autoRefresh) "・自動更新なし" else ""}）" else "",

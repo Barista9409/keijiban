@@ -32,6 +32,15 @@ class LogicTest {
         assertFalse(Sources.looksLikePdf(png, png.size))
     }
 
+    @Test fun htmlSignature() {
+        fun check(text: String) = text.toByteArray().let { Sources.looksLikeHtml(it, it.size) }
+        assertTrue(check("<!DOCTYPE html>\n<html lang=\"ja\">"))
+        assertTrue(check("\uFEFF  <html><head>"))
+        assertTrue(check("<!-- 作成 -->\n<!doctype HTML>"))
+        assertFalse(check("%PDF-1.7"))
+        assertFalse(check("ただの文章です"))
+    }
+
     @Test fun dispositionFileName() {
         assertEquals("授業計画.pdf", Sources.fileNameFromDisposition("attachment; filename*=UTF-8''%E6%8E%88%E6%A5%AD%E8%A8%88%E7%94%BB.pdf"))
         assertEquals("a b.pdf", Sources.fileNameFromDisposition("attachment; filename=\"a b.pdf\""))

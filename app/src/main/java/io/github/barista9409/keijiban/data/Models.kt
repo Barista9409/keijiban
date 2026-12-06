@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** 掲示物の種類 */
-enum class DocType { IMAGE, PDF }
+enum class DocType { IMAGE, PDF, HTML }
 
 /** 掲示物の元の場所 */
 enum class SourceKind {
@@ -34,6 +34,8 @@ data class Item(
     val lastModified: String? = null,
     /** 自動更新するか（元がある場合だけ意味がある） */
     val autoRefresh: Boolean = true,
+    /** HTML：ビューアで最後に見ていた状態（タブ・開いた項目・位置。JSON） */
+    val viewState: String? = null,
 ) {
     val canRefresh: Boolean get() = sourceKind != SourceKind.COPY
 
@@ -44,6 +46,7 @@ data class Item(
         put("addedAt", addedAt); put("updatedAt", updatedAt); put("checkedAt", checkedAt)
         putOpt("lastError", lastError); putOpt("etag", etag); putOpt("lastModified", lastModified)
         put("autoRefresh", autoRefresh)
+        putOpt("viewState", viewState)
     }
 
     companion object {
@@ -63,6 +66,7 @@ data class Item(
             etag = o.optStringOrNull("etag"),
             lastModified = o.optStringOrNull("lastModified"),
             autoRefresh = o.optBoolean("autoRefresh", true),
+            viewState = o.optStringOrNull("viewState"),
         )
     }
 }
@@ -92,11 +96,16 @@ data class WidgetConfig(
     val showTitle: Boolean = false,
     /** PDF のページ（0 始まり） */
     val page: Int = 0,
+    /** HTML：文字の大きさ */
+    val textSize: TextSize = TextSize.MEDIUM,
+    /** HTML：ビューアで最後に見ていた所から表示する（false ならページの先頭から） */
+    val followViewer: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("widgetId", widgetId); putOpt("itemId", itemId)
         put("fit", fit.name); put("align", align.name); put("background", background.name)
         put("rounded", rounded); put("showTitle", showTitle); put("page", page)
+        put("textSize", textSize.name); put("followViewer", followViewer)
     }
 
     companion object {
@@ -109,8 +118,15 @@ data class WidgetConfig(
             rounded = o.optBoolean("rounded", true),
             showTitle = o.optBoolean("showTitle", false),
             page = o.optInt("page", 0),
+            textSize = enumOr(o.optString("textSize"), TextSize.MEDIUM),
+            followViewer = o.optBoolean("followViewer", true),
         )
     }
+}
+
+/** HTML をウィジェットに出すときの文字の大きさ（ページを組む幅の倍率） */
+enum class TextSize(val label: String, val scale: Float) {
+    LARGE("大", 1.0f), MEDIUM("中", 0.8f), SMALL("小", 0.6f), TINY("極小", 0.45f)
 }
 
 /** 掲示物の自動更新の間隔 */

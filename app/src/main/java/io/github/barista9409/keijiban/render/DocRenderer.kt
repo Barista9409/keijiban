@@ -159,6 +159,7 @@ object DocRenderer {
                 canvas.drawBitmap(bmp, null, dest, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
                 bmp.recycle()
             }
+            DocType.HTML -> return null // HTML は HtmlRenderer で描く
             DocType.PDF -> withPdf(file) { pdf ->
                 val index = style.page.coerceIn(0, pdf.pageCount - 1)
                 pdf.openPage(index).use { page ->
@@ -171,7 +172,7 @@ object DocRenderer {
         return out
     }
 
-    private fun roundCorners(bitmap: Bitmap, radius: Float) {
+    fun roundCorners(bitmap: Bitmap, radius: Float) {
         val mask = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ALPHA_8)
         Canvas(mask).drawRoundRect(
             RectF(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat()), radius, radius,
