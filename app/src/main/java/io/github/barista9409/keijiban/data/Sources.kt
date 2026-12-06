@@ -195,7 +195,7 @@ object Sources {
 
     private fun copyToTemp(context: Context, input: InputStream): Fetched {
         val dir = File(context.cacheDir, "incoming").apply { mkdirs() }
-        val tmp = File.createTempFile("in", ".tmp", dir)
+        val tmp = File.createTempFile("incoming", ".tmp", dir) // 頭の文字は 3 文字以上必要
         val md = MessageDigest.getInstance("SHA-256")
         var total = 0L
         tmp.outputStream().use { out ->
