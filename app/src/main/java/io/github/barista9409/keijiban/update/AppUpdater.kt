@@ -63,7 +63,8 @@ object AppUpdater {
         data class Available(val release: Release) : State
         data class Downloading(val release: Release, val progress: Float) : State
         data class Failed(val message: String, val release: Release? = null) : State
-        data object NeedsPermission : State
+        /** 「不明なアプリのインストール」の許可待ち。許可して戻ってきたら、そのまま続ける */
+        data class NeedsPermission(val release: Release) : State
         data object Installing : State
     }
 
@@ -113,9 +114,10 @@ object AppUpdater {
     /** ダウンロードして入れる */
     suspend fun downloadAndInstall(context: Context, release: Release) = withContext(Dispatchers.IO) {
         if (!context.packageManager.canRequestPackageInstalls()) {
-            _state.value = State.NeedsPermission
+            _state.value = State.NeedsPermission(release)
             return@withContext
         }
+        lastRelease = release
         try {
             _state.value = State.Downloading(release, 0f)
             val apk = download(context, release)
@@ -125,6 +127,18 @@ object AppUpdater {
         } catch (e: Exception) {
             _state.value = State.Failed(e.message ?: e.javaClass.simpleName, release)
         }
+    }
+
+    /** 許可の画面から戻ってきたとき：許可されていれば、止まっていた更新を続ける */
+    suspend fun resumeAfterPermission(context: Context) {
+        val s = _state.value as? State.NeedsPermission ?: return
+        if (context.packageManager.canRequestPackageInstalls()) downloadAndInstall(context, s.release)
+    }
+
+    /** 確認から入れるまでを一度に行う（通知から開いたとき） */
+    suspend fun checkAndInstall(context: Context) {
+        val release = (_state.value as? State.Available)?.release ?: check(context) ?: return
+        downloadAndInstall(context, release)
     }
 
     private fun httpGet(url: String): String {
@@ -228,9 +242,11 @@ object AppUpdater {
         }
     }
 
+    /** 最後に入れようとした版（インストールをやめたときに「もう一度」を出すため） */
+    @Volatile private var lastRelease: Release? = null
+
     internal fun onInstallFailed(message: String) {
-        val prev = (_state.value as? State.Available)?.release
-        _state.value = State.Failed(message, prev)
+        _state.value = State.Failed(message, lastRelease)
     }
 
     // ---------- 定期確認 ----------
@@ -251,15 +267,19 @@ object AppUpdater {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
+        // 通知を押したら、そのまま更新を始める
         val open = PendingIntent.getActivity(
             context, 0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE,
+            Intent(context, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_START_UPDATE, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val n = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("掲示板 ${release.versionName} があります")
-            .setContentText(release.notes.lineSequence().firstOrNull().orEmpty().ifBlank { "タップして更新" })
+            .setContentText("タップすると更新します")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(listOf(release.notes, "タップすると更新します").filter { it.isNotBlank() }.joinToString("\n")))
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
@@ -284,6 +304,7 @@ class InstallResultReceiver : BroadcastReceiver() {
                 context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
             PackageInstaller.STATUS_SUCCESS -> Unit // 入れ替わるとアプリが再起動する
+            PackageInstaller.STATUS_FAILURE_ABORTED -> AppUpdater.onInstallFailed("インストールをやめました")
             else -> {
                 val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "入れられませんでした"
                 AppUpdater.onInstallFailed("インストールに失敗：$msg")

@@ -71,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
 import io.github.barista9409.keijiban.BuildConfig
 import io.github.barista9409.keijiban.data.DocType
 import io.github.barista9409.keijiban.data.Item
@@ -88,7 +89,31 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) startUpdateIfAsked(intent)
         setContent { KeijibanTheme { MainScreen() } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        startUpdateIfAsked(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 「不明なアプリのインストール」を許可して戻ってきたら、止まっていた更新を続ける
+        lifecycleScope.launch { AppUpdater.resumeAfterPermission(this@MainActivity) }
+    }
+
+    /** 更新の通知から開いたときは、そのまま更新を始める */
+    private fun startUpdateIfAsked(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_START_UPDATE, false) == true) {
+            intent.removeExtra(EXTRA_START_UPDATE)
+            lifecycleScope.launch { AppUpdater.checkAndInstall(this@MainActivity) }
+        }
+    }
+
+    companion object {
+        const val EXTRA_START_UPDATE = "startUpdate"
     }
 }
 
@@ -178,7 +203,7 @@ private fun MainScreen() {
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item { UpdateBanner() }
+            item { UpdateCard() }
             if (refreshing) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             if (state.items.isEmpty()) {
                 item { EmptyGuide() }
@@ -321,8 +346,9 @@ private fun pinWidget(context: android.content.Context, item: Item) {
     manager.requestPinAppWidget(ComponentName(context, BoardWidgetProvider::class.java), null, callback)
 }
 
+/** アプリの更新の案内。一覧でも設定でも同じものを出し、その場で最後まで進められる */
 @Composable
-private fun UpdateBanner() {
+fun UpdateCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by AppUpdater.state.collectAsState()
@@ -348,14 +374,14 @@ private fun UpdateBanner() {
                 }
                 is AppUpdater.State.Installing -> Text("インストール中…")
                 is AppUpdater.State.NeedsPermission -> {
-                    Text("アップデートを入れるには「不明なアプリのインストール」を許可してください")
+                    Text("新しい版 ${s.release.versionName} を入れるには、最初の 1 回だけ「この提供元のアプリを許可」をオンにしてください", style = MaterialTheme.typography.bodyMedium)
+                    Text("オンにして戻ってくると、そのまま更新が始まります", style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(8.dp))
                     Button(onClick = {
                         context.startActivity(
                             Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")),
                         )
-                        scope.launch { AppUpdater.check(context) }
-                    }) { Text("設定を開く") }
+                    }) { Text("許可の画面を開く") }
                 }
                 is AppUpdater.State.Failed -> {
                     Text(s.message, color = MaterialTheme.colorScheme.error)
@@ -431,11 +457,11 @@ private fun SettingsScreen(onBack: () -> Unit) {
                 }
             }) { Text("今すぐ確認") }
             when (val s = update) {
-                is AppUpdater.State.Available -> Text("新しい版 ${s.release.versionName} があります（一覧の画面から入れられます）")
-                is AppUpdater.State.Failed -> Text(s.message, color = MaterialTheme.colorScheme.error)
+                is AppUpdater.State.Failed -> if (s.release == null) Text(s.message, color = MaterialTheme.colorScheme.error)
                 is AppUpdater.State.Checking -> Text("確認中…")
                 else -> Unit
             }
+            UpdateCard()
             if (!AppUpdater.supported) Text("（デバッグ版のため使えません）", style = MaterialTheme.typography.bodySmall)
         }
     }

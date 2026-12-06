@@ -141,7 +141,12 @@ object HtmlRenderer {
   return JSON.stringify({i:inputs,d:det,a:a,o:o});
 })()"""
 
-    /** 状態を戻す JavaScript。mode: "scroll"=ビューア（その位置へスクロール）、"shift"=ウィジェット（その位置を先頭にする）、"top"=位置は戻さない */
+    /**
+     * 状態を戻す JavaScript。
+     * mode: "scroll"=ビューア（その位置へスクロール）、"shift"=ウィジェット（覚えた位置を先頭にする）、
+     * "shift0"=ウィジェット（ページの先頭から）。dy（ウィジェットの ▲▼ で動かした量）はどれでも足す。
+     * 戻り値は JSON：y=表示の先頭、max=動かせる最大、h=表示の高さ、g=タブ（最初のラジオボタンの組）、i=今の選択
+     */
     fun restoreJs(state: String?, mode: String): String {
         val s = state?.takeIf { it.isNotBlank() && runCatching { JSONObject(it) }.isSuccess } ?: "{}"
         return """
@@ -157,15 +162,76 @@ object HtmlRenderer {
   }
   var ds=document.querySelectorAll('details');
   if(s.d && s.d.length==ds.length){ for(var k=0;k<ds.length;k++) ds[k].open=!!s.d[k]; }
-  if(mode=='top' || !s.a) return 0;
-  var el=null; try{ el=document.querySelector(s.a); }catch(e){}
-  if(!el) return 0;
-  var top=el.getBoundingClientRect().top+scrollY;
-  if(mode=='scroll'){ window.scrollTo(0, Math.max(0, top-(s.o||0))); return 1; }
-  var y=Math.max(0, top-4);
-  document.body.style.position='relative'; document.body.style.top=(-y)+'px';
-  return 1;
+  var y=0, el=null;
+  if(mode!='shift0' && s.a){ try{ el=document.querySelector(s.a); }catch(e){} }
+  if(el && el.getClientRects().length){
+    var top=el.getBoundingClientRect().top+scrollY;
+    y = mode=='scroll' ? top-(s.o||0) : top-4;
+  }
+  y += (s.dy||0);
+  var max=Math.max(0, document.documentElement.scrollHeight-innerHeight);
+  y=Math.round(Math.max(0, Math.min(y, max)));
+  if(mode=='scroll') window.scrollTo(0,y);
+  else if(y>0){ document.body.style.position='relative'; document.body.style.top=(-y)+'px'; }
+  var groups={}, order=[];
+  for(var k=0;k<ins.length;k++){
+    var e=ins[k]; if(e.type!='radio'||!e.name) continue;
+    var l=(e.labels&&e.labels.length?e.labels[0].textContent:(e.getAttribute('aria-label')||e.value||'')).replace(/\s+/g,' ').trim();
+    if(!groups[e.name]){ groups[e.name]=[]; order.push(e.name); }
+    groups[e.name].push({k:k,l:l,c:e.checked?1:0});
+  }
+  var g=null;
+  for(var n=0;n<order.length;n++){
+    var o=groups[order[n]];
+    if(o.length>=2 && o.every(function(x){return x.l;})){ g=o; break; }
+  }
+  return JSON.stringify({y:y,max:max,h:innerHeight,g:g,i:[].map.call(ins,function(e){return e.checked?1:0;})});
 })($s, '$mode')"""
+    }
+
+    /** ウィジェットのボタンで状態を変える。inputs=新しい選択（タブを変えたときは位置を先頭に戻す）、dy=動かした量 */
+    fun modifyState(state: String?, inputs: IntArray?, dy: Int?): String {
+        val o = try { JSONObject(state ?: "{}") } catch (e: Exception) { JSONObject() }
+        if (inputs != null) {
+            o.put("i", org.json.JSONArray(inputs.toList()))
+            o.remove("a"); o.remove("o")
+            o.put("dy", 0)
+        }
+        if (dy != null) o.put("dy", dy)
+        return o.toString()
+    }
+
+    /** restoreJs の戻り値 */
+    data class PageInfo(
+        val y: Int,
+        val max: Int,
+        val height: Int,
+        /** タブ：表示名と、それを選んだときの選択の並び */
+        val tabs: List<Pair<String, IntArray>>,
+        val currentTab: Int,
+    ) {
+        companion object {
+            fun parse(json: String?): PageInfo? = try {
+                val o = JSONObject(json ?: return null)
+                val inputs = o.optJSONArray("i")?.let { a -> IntArray(a.length()) { a.getInt(it) } } ?: IntArray(0)
+                val g = o.optJSONArray("g")
+                val tabs = ArrayList<Pair<String, IntArray>>()
+                var current = -1
+                if (g != null) {
+                    val members = (0 until g.length()).map { g.getJSONObject(it) }
+                    for ((n, m) in members.withIndex()) {
+                        val next = inputs.copyOf()
+                        for (other in members) next[other.getInt("k")] = 0
+                        next[m.getInt("k")] = 1
+                        tabs += m.getString("l") to next
+                        if (m.optInt("c") == 1) current = n
+                    }
+                }
+                PageInfo(o.optInt("y"), o.optInt("max"), o.optInt("h"), tabs, current)
+            } catch (e: Exception) {
+                null
+            }
+        }
     }
 
     // ---------- ウィジェット用の 1 枚絵 ----------
@@ -174,12 +240,14 @@ object HtmlRenderer {
      * 画面に出さない WebView でページを描き、w×h の絵にする。
      * scale は文字の大きさ（0.6 なら、ページを 1/0.6 倍の幅で組んでから縮める）。
      */
+    class Result(val bitmap: Bitmap, val info: PageInfo?)
+
     suspend fun render(
         context: Context, item: Item, file: File, w: Int, h: Int,
-        scale: Float, followViewer: Boolean, cornerRadiusPx: Float,
-    ): Bitmap? = mutex.withLock {
+        scale: Float, followViewer: Boolean, cornerRadiusPx: Float, roundBottom: Boolean = true,
+    ): Result? = mutex.withLock {
         withContext(Dispatchers.Main) {
-            withTimeoutOrNull(9_000) { renderOnMain(context, item, file, w, h, scale, followViewer, cornerRadiusPx) }
+            withTimeoutOrNull(9_000) { renderOnMain(context, item, file, w, h, scale, followViewer, cornerRadiusPx, roundBottom) }
         }
     }
 
@@ -194,12 +262,12 @@ object HtmlRenderer {
 
     private suspend fun renderOnMain(
         context: Context, item: Item, file: File, w: Int, h: Int,
-        scale: Float, followViewer: Boolean, cornerRadiusPx: Float,
-    ): Bitmap? = suspendCancellableCoroutine { cont ->
+        scale: Float, followViewer: Boolean, cornerRadiusPx: Float, roundBottom: Boolean,
+    ): Result? = suspendCancellableCoroutine { cont ->
         val main = Handler(Looper.getMainLooper())
         val web = WebView(context.applicationContext)
         var done = false
-        fun finish(result: Bitmap?) {
+        fun finish(result: Result?) {
             if (done) return
             done = true
             web.stopLoading()
@@ -221,7 +289,12 @@ object HtmlRenderer {
         client.onFinished = onFinished@{ view ->
             if (started) return@onFinished
             started = true
-            view.evaluateJavascript(restoreJs(item.viewState, if (followViewer) "shift" else "top")) {
+            view.evaluateJavascript(restoreJs(item.viewState, if (followViewer) "shift" else "shift0")) { raw ->
+                val info = try {
+                    PageInfo.parse(org.json.JSONArray("[$raw]").getString(0))
+                } catch (e: Exception) {
+                    null
+                }
                 // 組み直しと描画を待ってから写す。まだ真っ白なら、もう少し待って写し直す
                 fun capture(attempt: Int) {
                     if (done) return
@@ -237,8 +310,8 @@ object HtmlRenderer {
                             main.postDelayed({ capture(attempt + 1) }, 900)
                             return
                         }
-                        if (cornerRadiusPx > 0f) DocRenderer.roundCorners(bmp, cornerRadiusPx)
-                        finish(bmp)
+                        if (cornerRadiusPx > 0f) DocRenderer.roundCorners(bmp, cornerRadiusPx, roundBottom)
+                        finish(Result(bmp, info))
                     } catch (e: Throwable) {
                         finish(null)
                     }

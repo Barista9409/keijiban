@@ -17,6 +17,9 @@ import io.github.barista9409.keijiban.data.Store
 import io.github.barista9409.keijiban.data.WidgetConfig
 import io.github.barista9409.keijiban.render.DocRenderer
 import io.github.barista9409.keijiban.render.Previews
+import io.github.barista9409.keijiban.render.HtmlRenderer
+import io.github.barista9409.keijiban.data.DocType
+import io.github.barista9409.keijiban.data.Item
 import io.github.barista9409.keijiban.ui.ConfigureActivity
 import io.github.barista9409.keijiban.ui.viewer.ViewerActivity
 import kotlinx.coroutines.CoroutineScope
@@ -55,12 +58,28 @@ class BoardWidgetProvider : AppWidgetProvider() {
             }
             return
         }
+        if (intent.action == ACTION_HTML_OP) {
+            // ウィジェットの操作ボタン：表示の状態を変えて描き直す（ビューアを開いたときも同じ状態になる）
+            val itemId = intent.getStringExtra(EXTRA_ITEM_ID) ?: return
+            val inputs = intent.getIntArrayExtra(EXTRA_INPUTS)
+            val dy = if (intent.hasExtra(EXTRA_DY)) intent.getIntExtra(EXTRA_DY, 0) else null
+            Store.get(context).updateItem(itemId) { it.copy(viewState = HtmlRenderer.modifyState(it.viewState, inputs, dy)) }
+            val ids = Widgets.allIds(context).filter { Store.get(context).current().widget(it)?.itemId == itemId }.toIntArray()
+            // 描き直しには少しかかるので、押せたことが分かるように先に「…」を出す
+            val busy = RemoteViews(context.packageName, R.layout.widget_board).apply { setTextViewText(R.id.bar_tab, "…") }
+            ids.forEach { AppWidgetManager.getInstance(context).partiallyUpdateAppWidget(it, busy) }
+            Widgets.renderAsync(context, ids, goAsync())
+            return
+        }
         super.onReceive(context, intent)
     }
 
     companion object {
         const val ACTION_PINNED = "io.github.barista9409.keijiban.action.PINNED"
         const val EXTRA_ITEM_ID = "itemId"
+        const val ACTION_HTML_OP = "io.github.barista9409.keijiban.action.HTML_OP"
+        const val EXTRA_INPUTS = "inputs"
+        const val EXTRA_DY = "dy"
     }
 }
 
@@ -104,31 +123,46 @@ object Widgets {
         val config = state.widget(widgetId)
         val item = state.item(config?.itemId)
         val views = RemoteViews(context.packageName, R.layout.widget_board)
+        views.setViewVisibility(R.id.widget_bar, View.GONE)
 
         if (config == null || item == null) {
             views.setViewVisibility(R.id.widget_image, View.GONE)
             views.setViewVisibility(R.id.widget_title, View.GONE)
             views.setViewVisibility(R.id.widget_empty, View.VISIBLE)
-            views.setOnClickPendingIntent(R.id.widget_root, configureIntent(context, widgetId))
+            views.setOnClickPendingIntent(R.id.widget_content, configureIntent(context, widgetId))
             manager.updateAppWidget(widgetId, views)
             return
         }
 
-        val (w, h, k) = pixelSize(context, manager.getAppWidgetOptions(widgetId))
+        val density = context.resources.displayMetrics.density
+        val (w, fullH, k) = pixelSize(context, manager.getAppWidgetOptions(widgetId))
+        val radius = if (config.rounded) 16f * density * k else 0f
+        val controls = item.type == DocType.HTML && config.showControls
+        // 操作ボタンの帯のぶんだけ、絵を低くする
+        val barPx = if (controls) (context.resources.getDimension(R.dimen.widget_bar_height) * k).roundToInt() else 0
+        val h = (fullH - barPx).coerceAtLeast(1)
+
+        var info: HtmlRenderer.PageInfo? = null
         val bitmap = try {
-            Previews.render(
-                context, item, w, h,
-                DocRenderer.WidgetStyle(
-                    fill = config.fit == FitMode.FILL,
-                    align = config.align.fraction,
-                    background = config.background.argb,
-                    cornerRadiusPx = if (config.rounded) 16f * context.resources.displayMetrics.density * k else 0f,
-                    page = config.page,
-                ),
-                textSize = config.textSize,
-                followViewer = config.followViewer,
-                pixelScale = k,
-            )
+            if (item.type == DocType.HTML) {
+                HtmlRenderer.render(
+                    context, item, store.fileOf(item), w, h,
+                    scale = config.textSize.scale * k, followViewer = config.followViewer,
+                    cornerRadiusPx = radius, roundBottom = !controls,
+                )?.also { info = it.info }?.bitmap
+            } else {
+                Previews.render(
+                    context, item, w, h,
+                    DocRenderer.WidgetStyle(
+                        fill = config.fit == FitMode.FILL,
+                        align = config.align.fraction,
+                        background = config.background.argb,
+                        cornerRadiusPx = radius,
+                        page = config.page,
+                    ),
+                    pixelScale = k,
+                )
+            }
         } catch (e: Throwable) {
             Log.w(TAG, "render failed", e)
             null
@@ -140,10 +174,58 @@ object Widgets {
         views.setViewVisibility(R.id.widget_title, if (config.showTitle) View.VISIBLE else View.GONE)
         views.setTextViewText(R.id.widget_title, item.title)
         views.setOnClickPendingIntent(
-            R.id.widget_root,
+            R.id.widget_content,
             if (bitmap == null) configureIntent(context, widgetId) else viewerIntent(context, widgetId, item.id, config),
         )
+        if (controls && bitmap != null) bindControls(context, views, widgetId, item, info)
         manager.updateAppWidget(widgetId, views)
+    }
+
+    /** 操作ボタン：◀ タブ ▶ と ▲ ▼ */
+    private fun bindControls(context: Context, views: RemoteViews, widgetId: Int, item: Item, info: HtmlRenderer.PageInfo?) {
+        views.setViewVisibility(R.id.widget_bar, View.VISIBLE)
+        val tabs = info?.tabs.orEmpty()
+        val cur = info?.currentTab ?: -1
+        val hasTabs = tabs.size >= 2
+        for (id in intArrayOf(R.id.bar_prev, R.id.bar_next)) views.setViewVisibility(id, if (hasTabs) View.VISIBLE else View.INVISIBLE)
+        views.setTextViewText(R.id.bar_tab, if (hasTabs && cur >= 0) tabs[cur].first else "")
+        if (hasTabs) {
+            val prev = if (cur <= 0) tabs.lastIndex else cur - 1
+            val next = if (cur < 0 || cur >= tabs.lastIndex) 0 else cur + 1
+            views.setOnClickPendingIntent(R.id.bar_prev, opIntent(context, widgetId, item.id, 1, inputs = tabs[prev].second))
+            views.setOnClickPendingIntent(R.id.bar_next, opIntent(context, widgetId, item.id, 2, inputs = tabs[next].second))
+            // タブ名を押したら、ビューアでその状態を開く
+            views.setOnClickPendingIntent(R.id.bar_tab, viewerIntent(context, widgetId, item.id, null))
+        }
+        val y = info?.y ?: 0
+        val max = info?.max ?: 0
+        val step = ((info?.height ?: 400) * 0.8f).roundToInt().coerceAtLeast(40)
+        val dy = currentDy(item.viewState)
+        val canUp = y > 0
+        val canDown = y < max
+        views.setTextColor(R.id.bar_up, if (canUp) 0xFFFFFFFF.toInt() else 0x55FFFFFF)
+        views.setTextColor(R.id.bar_down, if (canDown) 0xFFFFFFFF.toInt() else 0x55FFFFFF)
+        views.setOnClickPendingIntent(R.id.bar_up, opIntent(context, widgetId, item.id, 3, dy = dy - minOf(step, y)))
+        views.setOnClickPendingIntent(R.id.bar_down, opIntent(context, widgetId, item.id, 4, dy = dy + minOf(step, max - y)))
+    }
+
+    private fun currentDy(state: String?): Int = try {
+        org.json.JSONObject(state ?: "{}").optInt("dy", 0)
+    } catch (e: Exception) {
+        0
+    }
+
+    private fun opIntent(context: Context, widgetId: Int, itemId: String, code: Int, inputs: IntArray? = null, dy: Int? = null): PendingIntent {
+        val intent = Intent(context, BoardWidgetProvider::class.java)
+            .setAction(BoardWidgetProvider.ACTION_HTML_OP)
+            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            .putExtra(BoardWidgetProvider.EXTRA_ITEM_ID, itemId)
+        if (inputs != null) intent.putExtra(BoardWidgetProvider.EXTRA_INPUTS, inputs)
+        if (dy != null) intent.putExtra(BoardWidgetProvider.EXTRA_DY, dy)
+        return PendingIntent.getBroadcast(
+            context, 200_000 + widgetId * 10 + code, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     /**
@@ -171,8 +253,8 @@ object Widgets {
         return Triple(w.roundToInt(), h.roundToInt(), k)
     }
 
-    private fun viewerIntent(context: Context, widgetId: Int, itemId: String, config: WidgetConfig): PendingIntent {
-        val intent = ViewerActivity.intent(context, itemId, config.page)
+    private fun viewerIntent(context: Context, widgetId: Int, itemId: String, config: WidgetConfig?): PendingIntent {
+        val intent = ViewerActivity.intent(context, itemId, config?.page ?: 0)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         return PendingIntent.getActivity(
             context, widgetId, intent,

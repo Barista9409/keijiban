@@ -100,12 +100,15 @@ data class WidgetConfig(
     val textSize: TextSize = TextSize.MEDIUM,
     /** HTML：ビューアで最後に見ていた所から表示する（false ならページの先頭から） */
     val followViewer: Boolean = true,
+    /** HTML：ウィジェットに操作ボタン（タブの切り替え・上下の移動）を出す */
+    val showControls: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("widgetId", widgetId); putOpt("itemId", itemId)
         put("fit", fit.name); put("align", align.name); put("background", background.name)
         put("rounded", rounded); put("showTitle", showTitle); put("page", page)
         put("textSize", textSize.name); put("followViewer", followViewer)
+        put("showControls", showControls)
     }
 
     companion object {
@@ -120,6 +123,7 @@ data class WidgetConfig(
             page = o.optInt("page", 0),
             textSize = enumOr(o.optString("textSize"), TextSize.MEDIUM),
             followViewer = o.optBoolean("followViewer", true),
+            showControls = o.optBoolean("showControls", true),
         )
     }
 }

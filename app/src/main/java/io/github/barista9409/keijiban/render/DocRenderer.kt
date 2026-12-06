@@ -172,12 +172,13 @@ object DocRenderer {
         return out
     }
 
-    fun roundCorners(bitmap: Bitmap, radius: Float) {
+    /** 角を丸く切る。bottom=false なら上の 2 つだけ（下に操作ボタンの帯がつくとき） */
+    fun roundCorners(bitmap: Bitmap, radius: Float, bottom: Boolean = true) {
         val mask = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ALPHA_8)
-        Canvas(mask).drawRoundRect(
-            RectF(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat()), radius, radius,
-            Paint(Paint.ANTI_ALIAS_FLAG),
-        )
+        val c = Canvas(mask)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        c.drawRoundRect(RectF(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat()), radius, radius, p)
+        if (!bottom) c.drawRect(0f, bitmap.height / 2f, bitmap.width.toFloat(), bitmap.height.toFloat(), p)
         Canvas(bitmap).drawBitmap(mask, 0f, 0f, Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) })
         mask.recycle()
     }

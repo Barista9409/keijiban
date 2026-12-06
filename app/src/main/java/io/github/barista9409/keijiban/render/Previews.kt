@@ -27,7 +27,7 @@ object Previews {
             DocType.HTML -> HtmlRenderer.render(
                 context, item, file, w, h,
                 scale = textSize.scale * pixelScale, followViewer = followViewer, cornerRadiusPx = style.cornerRadiusPx,
-            )
+            )?.bitmap
             else -> withContext(Dispatchers.IO) { DocRenderer.renderWidget(file, item.type, w, h, style) }
         }
     }
