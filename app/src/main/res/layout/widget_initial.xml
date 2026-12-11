@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 置いた直後、最初の絵ができるまでの表示。透明だと置いたことに気づかず、見えないまま場所を取ってしまうため -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_initial"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_empty_bg"
+    android:gravity="center"
+    android:padding="8dp"
+    android:text="準備中…"
+    android:textColor="#FF5D4037"
+    android:textSize="13sp" />

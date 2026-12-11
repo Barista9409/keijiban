@@ -55,6 +55,7 @@
     帯の一覧（meta.json）は onCreate と getCount でも読む（読まないと空のリスト＝「読み込み中…」のままになる）
   - 角の丸み：Android 12 以降はウィジェット全体をシステムと同じ丸みで切り抜く（*_rounded レイアウト）。それより前は丸めない
   - 描けなかったときは、前に描けた絵をそのまま残す（初めてのときだけ「表示できませんでした」）
+  - 置いた直後（最初の絵ができるまで）は「準備中…」を出す（initialLayout = widget_initial。透明だと、見えないまま場所を取ってしまう）
 - PDF：Android 標準の PdfRenderer。画像：BitmapFactory ＋ ExifInterface（向きの補正）
 - HTML：WebView。ウィジェットの絵は画面に出さない WebView を中身の高さまで伸ばして描く（`WebView.enableSlowWholeDocumentDraw()` を App で呼ぶ。真っ白なら少し待って描き直す。1 回 40 秒まで）。
   設定画面の見本と一覧のサムネイルは、見えている所だけの 1 枚絵（`HtmlRenderer.render`）。

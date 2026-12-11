@@ -2,7 +2,7 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:configure="io.github.barista9409.keijiban.ui.ConfigureActivity"
     android:description="@string/widget_description"
-    android:initialLayout="@layout/widget_board"
+    android:initialLayout="@layout/widget_initial"
     android:minWidth="40dp"
     android:minHeight="40dp"
     android:minResizeWidth="40dp"
