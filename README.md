@@ -51,6 +51,8 @@
     タップは setPendingIntentTemplate（ビューアを開く）＋ 帯ごとの fill-in intent
     早く出すため、ビューアで見ていた所の帯（8 本ずつ 2 まとまり）を先に描いてウィジェットに出し、残りはあとから描き足して読み込み直させる
     （まだない帯は同じ形の白い絵で場所を取る）。PNG への書き出しは別スレッドで並べて行う
+    `StripService` の factory は、アプリが止められたあとホームアプリがつなぎ直すと作り直され、そのとき onDataSetChanged が呼ばれない。
+    帯の一覧（meta.json）は onCreate と getCount でも読む（読まないと空のリスト＝「読み込み中…」のままになる）
   - 角の丸み：Android 12 以降はウィジェット全体をシステムと同じ丸みで切り抜く（*_rounded レイアウト）。それより前は丸めない
   - 描けなかったときは、前に描けた絵をそのまま残す（初めてのときだけ「表示できませんでした」）
 - PDF：Android 標準の PdfRenderer。画像：BitmapFactory ＋ ExifInterface（向きの補正）

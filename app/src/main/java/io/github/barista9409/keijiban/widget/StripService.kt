@@ -74,12 +74,19 @@ class StripService : RemoteViewsService() {
 private class StripFactory(private val context: Context, private val widgetId: Int) : RemoteViewsService.RemoteViewsFactory {
     private var meta: StripStore.Meta? = null
 
-    override fun onCreate() {}
+    // アプリが止められたあと、ホームアプリがつなぎ直すと、この部品は作り直される。
+    // そのときは onDataSetChanged が呼ばれないので、作られたときにも帯の一覧を読む（読まないと空のリスト＝「読み込み中…」のままになる）
+    override fun onCreate() {
+        meta = StripStore.meta(context, widgetId)
+    }
     override fun onDataSetChanged() {
         meta = StripStore.meta(context, widgetId)
     }
     override fun onDestroy() {}
-    override fun getCount(): Int = meta?.count ?: 0
+    override fun getCount(): Int {
+        if (meta == null) meta = StripStore.meta(context, widgetId)
+        return meta?.count ?: 0
+    }
     override fun getViewTypeCount(): Int = 1
     override fun getItemId(position: Int): Long = position.toLong()
     override fun hasStableIds(): Boolean = false
@@ -89,7 +96,7 @@ private class StripFactory(private val context: Context, private val widgetId: I
 
     override fun getViewAt(position: Int): RemoteViews {
         val v = RemoteViews(context.packageName, R.layout.widget_strip)
-        val m = meta ?: return v
+        val m = meta ?: StripStore.meta(context, widgetId)?.also { meta = it } ?: return v
         // まだ描けていない帯は、同じ形（幅:高さ＝8:1）の白い絵で場所だけ取っておく
         val bmp = BitmapFactory.decodeFile(StripStore.stripFile(context, widgetId, m, position).path) ?: PLACEHOLDER
         v.setImageViewBitmap(R.id.strip_image, bmp)
