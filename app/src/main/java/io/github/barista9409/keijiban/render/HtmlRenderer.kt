@@ -360,40 +360,84 @@ object HtmlRenderer {
             val priority = starts.subList(first, minOf(first + 2, starts.size))
             val order = priority + starts.filter { it !in priority }
             val writes = ArrayList<Deferred<Unit>>()
-            for ((n, start) in order.withIndex()) {
-                val rows = minOf(CHUNK, count - start)
-                var chunk: Bitmap
-                var tries = 0
-                while (true) {
-                    chunk = Bitmap.createBitmap(w, rows * stripH, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(chunk)
-                    canvas.drawColor(android.graphics.Color.WHITE)
-                    canvas.scale(k, k)
-                    canvas.translate(0f, -(start * stripH) / k)
-                    web.draw(canvas)
-                    // 真っ白なら、まだ描けていないかもしれないので少し待って描き直す（本当に白い所なら 2 回であきらめる）
-                    if (tries >= 2 || !isBlank(chunk)) break
-                    chunk.recycle()
-                    tries++
-                    delay(400)
-                }
-                val drawn = chunk
+
+            // まとまり 1 つを描く。下地を目印の色にしておき、それが残っていたら WebView がまだ描けていない
+            // （ページの背景が白いだけの所と区別できる）
+            fun drawChunk(start: Int, rows: Int): Bitmap {
+                val chunk = Bitmap.createBitmap(w, rows * stripH, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(chunk)
+                canvas.drawColor(UNDRAWN)
+                canvas.save()
+                canvas.scale(k, k)
+                canvas.translate(0f, -(start * stripH) / k)
+                web.draw(canvas)
+                canvas.restore()
+                return chunk
+            }
+            fun save(start: Int, rows: Int, drawn: Bitmap) {
                 writes += async(Dispatchers.IO) {
                     for (j in 0 until rows) {
                         val strip = Bitmap.createBitmap(drawn, 0, j * stripH, w, stripH)
-                        val f = File(dir, "${start + j}.png")
                         val tmp = File(dir, "${start + j}.tmp")
                         tmp.outputStream().use { strip.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                        tmp.renameTo(f)
+                        tmp.renameTo(File(dir, "${start + j}.png"))
                         strip.recycle()
                     }
                     drawn.recycle()
                 }
+            }
+            /** 描けていない所（目印の色）を白にする（最後まで描けなかったときだけ） */
+            fun whiten(bmp: Bitmap) {
+                val px = IntArray(bmp.width)
+                for (y in 0 until bmp.height) {
+                    bmp.getPixels(px, 0, bmp.width, 0, y, bmp.width, 1)
+                    var changed = false
+                    for (i in px.indices) if (px[i] == UNDRAWN) { px[i] = android.graphics.Color.WHITE; changed = true }
+                    if (changed) bmp.setPixels(px, 0, bmp.width, 0, y, bmp.width, 1)
+                }
+            }
+
+            val later = ArrayList<Int>()
+            for ((n, start) in order.withIndex()) {
+                val rows = minOf(CHUNK, count - start)
+                // 最初のまとまりは、描けるまで少し長めに待つ（大きさを変えた直後は、まだ描けていないことが多い）
+                val waits = if (n == 0) longArrayOf(300, 500, 800, 1200) else longArrayOf(300)
+                var chunk = drawChunk(start, rows)
+                for (wait in waits) {
+                    if (!hasUndrawn(chunk)) break
+                    chunk.recycle()
+                    delay(wait)
+                    chunk = drawChunk(start, rows)
+                }
+                if (hasUndrawn(chunk)) {
+                    // まだ描けていない：あとでもう一度描く。とりあえず白にして書いておく（白いまま残さないため、あとで上書き）
+                    later += start
+                    whiten(chunk)
+                }
+                save(start, rows, chunk)
                 if (n == priority.size - 1) {
                     writes.awaitAll()
                     onFirst(result)
                 }
                 delay(1) // ほかの処理に順番をゆずる
+            }
+            // 描けていなかったまとまりを描き直す（先に書いた白い帯の書き込みが終わってから上書きする）
+            for (round in 0 until 3) {
+                if (later.isEmpty()) break
+                writes.awaitAll()
+                delay(600L * (round + 1))
+                val again = later.toList()
+                later.clear()
+                for (start in again) {
+                    val rows = minOf(CHUNK, count - start)
+                    val chunk = drawChunk(start, rows)
+                    if (hasUndrawn(chunk)) {
+                        later += start
+                        if (round == 2) { whiten(chunk); save(start, rows, chunk) } else chunk.recycle()
+                    } else {
+                        save(start, rows, chunk)
+                    }
+                }
             }
             writes.awaitAll()
             result
@@ -404,6 +448,19 @@ object HtmlRenderer {
     }
 
     /** 格子状に色を見て、全部同じ色なら「まだ描けていない」とみなす */
+    /** WebView がまだ描いていない所の目印の色（ページではまず使わない色） */
+    private const val UNDRAWN = 0xFFFE01FD.toInt()
+
+    /** 目印の色が残っている（まだ描けていない所がある）か。格子状に見る */
+    private fun hasUndrawn(bmp: Bitmap): Boolean {
+        for (i in 0..16) for (j in 0..16) {
+            val x = ((bmp.width - 1) * i / 16)
+            val y = ((bmp.height - 1) * j / 16)
+            if (bmp.getPixel(x, y) == UNDRAWN) return true
+        }
+        return false
+    }
+
     private fun isBlank(bmp: Bitmap): Boolean {
         val first = bmp.getPixel(0, 0)
         for (i in 1..12) for (j in 1..12) {
