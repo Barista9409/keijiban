@@ -131,10 +131,10 @@ private class StripFactory(private val context: Context, private val widgetId: I
     override fun getViewAt(position: Int): RemoteViews {
         val v = RemoteViews(context.packageName, R.layout.widget_strip)
         val m = meta ?: StripStore.meta(context, widgetId)?.also { meta = it } ?: return v
-        // まだ描けていない帯は、同じ形（幅:高さ＝STRIP_RATIO:1）の白い絵で場所だけ取っておく
+        // 待っても絵ができなかった帯は、同じ形（幅:高さ＝STRIP_RATIO:1）の白い絵で場所だけ取っておく
         // 送る量を半分にするため、色の細かさを落として読む（文字や表には十分）
         val opts = BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 }
-        val bmp = BitmapFactory.decodeFile(StripStore.stripFile(context, widgetId, m, position).path, opts) ?: run {
+        val bmp = load(m, position, opts) ?: run {
             if (missingLogged++ < 5) DebugLog.log("リスト $widgetId 帯 $position の絵がない dir=${m.dir}")
             PLACEHOLDER
         }
@@ -145,7 +145,34 @@ private class StripFactory(private val context: Context, private val widgetId: I
     }
 
 
+    /**
+     * 帯の絵を読む。描き足している途中でまだできていない帯は、できるまで待つ（最大 WAIT_MS）。
+     * 白い仮の絵を渡すと、ホームアプリがそれを覚えて、あとで絵ができても白いまま出し続けることがあるため。
+     * ここはホームアプリから別のスレッドで呼ばれるので、待ってもよい（その間は「読み込み中」が出る）
+     */
+    private fun load(m: StripStore.Meta, position: Int, opts: BitmapFactory.Options): android.graphics.Bitmap? {
+        val f = StripStore.stripFile(context, widgetId, m, position)
+        val started = System.currentTimeMillis()
+        var waited = false
+        while (true) {
+            if (f.exists()) BitmapFactory.decodeFile(f.path, opts)?.let {
+                if (waited) DebugLog.log("リスト $widgetId 帯 $position ができるまで ${System.currentTimeMillis() - started}ms 待った")
+                return it
+            }
+            if (System.currentTimeMillis() - started > WAIT_MS) return null
+            // 描き終わった・別の描き直しに替わった（フォルダが消えた）なら、もう待っても来ない
+            val now = StripStore.meta(context, widgetId)
+            if (now == null || now.dir != m.dir || now.complete) {
+                if (f.exists()) continue
+                return null
+            }
+            waited = true
+            try { Thread.sleep(50) } catch (e: InterruptedException) { return null }
+        }
+    }
+
     companion object {
+        private const val WAIT_MS = 20_000L
         private val PLACEHOLDER: android.graphics.Bitmap =
             android.graphics.Bitmap.createBitmap(Widgets.STRIP_RATIO, 1, android.graphics.Bitmap.Config.RGB_565)
                 .apply { eraseColor(android.graphics.Color.WHITE) }
