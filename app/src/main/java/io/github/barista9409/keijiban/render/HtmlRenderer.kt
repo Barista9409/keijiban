@@ -284,7 +284,7 @@ object HtmlRenderer {
         onFirst: suspend (LongResult) -> Unit = {},
     ): LongResult? = mutex.withLock {
         withContext(Dispatchers.Main) {
-            withTimeoutOrNull(40_000) { longOnMain(context, item, file, w, stripH, scale, followViewer, dir, onFirst) }
+            withTimeoutOrNull(90_000) { longOnMain(context, item, file, w, stripH, scale, followViewer, dir, onFirst) }
         }
     }
 
@@ -299,7 +299,9 @@ object HtmlRenderer {
     }
 
     private const val MAX_CSS_HEIGHT = 40_000
-    private const val MAX_STRIPS = 600
+    private const val MAX_STRIPS = 1200
+    /** まとめて描く帯の本数 */
+    private const val CHUNK = 16
 
     private suspend fun longOnMain(
         context: Context, item: Item, file: File, w: Int, stripH: Int, scale: Float, followViewer: Boolean,
@@ -345,7 +347,7 @@ object HtmlRenderer {
             val cssH = fitHeight()
             if (cssH <= 0) return@coroutineScope null
 
-            // 描いて帯に切る（8 本ずつまとめて描く）。PNG にするのは別のスレッドで並べて行う
+            // 描いて帯に切る（CHUNK 本ずつまとめて描く）。PNG にするのは別のスレッドで並べて行う
             val outPerCss = physPerCss * (w.toFloat() / lw)
             val count = ((cssH * outPerCss) / stripH).toInt().plus(1).coerceIn(1, MAX_STRIPS)
             fun stripOf(css: Int) = ((css * outPerCss) / stripH).toInt().coerceIn(0, count - 1)
@@ -353,14 +355,13 @@ object HtmlRenderer {
             dir.mkdirs()
             val k = w.toFloat() / lw
             // 見ていた所のまとまりと、その次から描く。ウィジェットに最初に見える部分
-            val starts = (0 until count step 8).toList()
+            val starts = (0 until count step CHUNK).toList()
             val first = starts.indexOfLast { it <= result.anchorStrip }.coerceAtLeast(0)
             val priority = starts.subList(first, minOf(first + 2, starts.size))
             val order = priority + starts.filter { it !in priority }
             val writes = ArrayList<Deferred<Unit>>()
-            var blankChecked = false
             for ((n, start) in order.withIndex()) {
-                val rows = minOf(8, count - start)
+                val rows = minOf(CHUNK, count - start)
                 var chunk: Bitmap
                 var tries = 0
                 while (true) {
@@ -370,13 +371,12 @@ object HtmlRenderer {
                     canvas.scale(k, k)
                     canvas.translate(0f, -(start * stripH) / k)
                     web.draw(canvas)
-                    // 最初の 1 枚が真っ白なら、まだ描けていないかもしれないので少し待って描き直す
-                    if (blankChecked || tries >= 2 || !isBlank(chunk)) break
+                    // 真っ白なら、まだ描けていないかもしれないので少し待って描き直す（本当に白い所なら 2 回であきらめる）
+                    if (tries >= 2 || !isBlank(chunk)) break
                     chunk.recycle()
                     tries++
-                    delay(500)
+                    delay(400)
                 }
-                blankChecked = true
                 val drawn = chunk
                 writes += async(Dispatchers.IO) {
                     for (j in 0 until rows) {

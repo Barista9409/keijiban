@@ -78,8 +78,11 @@ object Widgets {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mutex = Mutex()
 
-    /** 帯の高さ＝幅 ÷ この数 */
-    const val STRIP_COLS = 8
+    /**
+     * 帯の高さ＝幅 ÷ この数。帯はホームアプリへ 1 本ずつ送るが、1 回に送れる量には上限があり、
+     * 帯が大きいと同時に送ったものが失敗して白く抜ける。細くして 1 本を小さくする
+     */
+    const val STRIP_RATIO = 16
 
     fun allIds(context: Context): IntArray =
         AppWidgetManager.getInstance(context).getAppWidgetIds(ComponentName(context, BoardWidgetProvider::class.java))
@@ -200,7 +203,7 @@ object Widgets {
         val dm = context.resources.displayMetrics
         val size = widgetSize(context, AppWidgetManager.getInstance(context).getAppWidgetOptions(widgetId))
         val w = (size.width * dm.density).roundToInt().coerceIn(1, maxOf(dm.widthPixels, dm.heightPixels))
-        return w to (w.toFloat() / STRIP_COLS).roundToInt().coerceAtLeast(8)
+        return w to (w.toFloat() / STRIP_RATIO).roundToInt().coerceAtLeast(8)
     }
 
     /**
@@ -248,10 +251,24 @@ object Widgets {
         }
     }
 
-    /** 帯を描き終えたあと：描き足した帯を読み込み直させ、古い帯を消す */
+    /** 帯を描き終えたあと：全部そろったと記録し、描き足した帯を読み込み直させ、古い帯を消す */
     private fun finishList(context: Context, widgetId: Int) {
+        StripStore.markComplete(context, widgetId)
         AppWidgetManager.getInstance(context).notifyAppWidgetViewDataChanged(widgetId, R.id.html_list)
         StripStore.cleanup(context, widgetId)
+    }
+
+    /**
+     * 描けなかったとき。途中まで出した帯があれば、前に全部そろっていた帯に戻す（白い帯が残らないように）。
+     * それもなければ、前に描けた表示を残すか案内を出す
+     */
+    private fun failList(context: Context, widgetId: Int, item: Item, dir: java.io.File) {
+        if (StripStore.rollback(context, widgetId)) {
+            AppWidgetManager.getInstance(context).notifyAppWidgetViewDataChanged(widgetId, R.id.html_list)
+        } else if (StripStore.meta(context, widgetId)?.dir != dir.name) {
+            showFailure(context, widgetId, item)
+        }
+        if (StripStore.meta(context, widgetId)?.dir != dir.name) dir.deleteRecursively()
     }
 
     /**
@@ -268,13 +285,12 @@ object Widgets {
         ) { first ->
             showList(
                 context, widgetId, config, item,
-                StripStore.Meta(dir.name, first.strips, first.stripH, first.width, first.cssPerPx, item.id, item.fileName),
+                StripStore.Meta(dir.name, first.strips, first.stripH, first.width, first.cssPerPx, item.id, item.fileName, complete = false),
                 position = first.anchorStrip, background = 0xFFFFFFFF.toInt(),
             )
         }
         if (result == null) {
-            dir.deleteRecursively()
-            showFailure(context, widgetId, item)
+            failList(context, widgetId, item, dir)
             return
         }
         finishList(context, widgetId)
@@ -290,13 +306,12 @@ object Widgets {
         ) { first ->
             showList(
                 context, widgetId, config, item,
-                StripStore.Meta(dir.name, first.strips, first.stripH, first.width, 0f, item.id, item.fileName),
+                StripStore.Meta(dir.name, first.strips, first.stripH, first.width, 0f, item.id, item.fileName, complete = false),
                 position = first.startStrip, background = background,
             )
         }
         if (result == null) {
-            dir.deleteRecursively()
-            showFailure(context, widgetId, item)
+            failList(context, widgetId, item, dir)
             return
         }
         finishList(context, widgetId)

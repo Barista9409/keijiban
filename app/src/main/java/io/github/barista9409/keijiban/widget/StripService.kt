@@ -24,40 +24,67 @@ object StripStore {
         val cssPerPx: Float,
         val itemId: String,
         val fileName: String,
+        /** 帯が全部そろっているか（false＝見える所だけ先に出して、描き足している途中） */
+        val complete: Boolean = true,
     )
 
     private fun root(context: Context, widgetId: Int) = File(context.filesDir, "widgets/$widgetId")
+    private fun metaFile(context: Context, widgetId: Int) = File(root(context, widgetId), "meta.json")
+    private fun prevFile(context: Context, widgetId: Int) = File(root(context, widgetId), "meta.prev.json")
 
     fun newDir(context: Context, widgetId: Int): File =
         File(root(context, widgetId), "v${System.currentTimeMillis()}").apply { mkdirs() }
 
-    fun commit(context: Context, widgetId: Int, meta: Meta) {
+    private fun write(f: File, meta: Meta) {
         val o = JSONObject()
             .put("dir", meta.dir).put("count", meta.count).put("stripH", meta.stripH).put("width", meta.width)
             .put("cssPerPx", meta.cssPerPx.toDouble()).put("itemId", meta.itemId).put("fileName", meta.fileName)
-        val f = File(root(context, widgetId), "meta.json")
+            .put("complete", meta.complete)
         val tmp = File(f.path + ".tmp")
         tmp.writeText(o.toString())
         tmp.renameTo(f)
     }
 
-    fun meta(context: Context, widgetId: Int): Meta? = try {
-        val o = JSONObject(File(root(context, widgetId), "meta.json").readText())
+    private fun read(f: File): Meta? = try {
+        val o = JSONObject(f.readText())
         Meta(
             o.getString("dir"), o.getInt("count"), o.getInt("stripH"), o.getInt("width"),
             o.getDouble("cssPerPx").toFloat(), o.getString("itemId"), o.optString("fileName"),
+            o.optBoolean("complete", true),
         )
     } catch (e: Exception) {
         null
     }
 
+    /** 新しい帯を今のものにする。今のものが全部そろっていれば、失敗したときに戻せるように控えておく */
+    fun commit(context: Context, widgetId: Int, meta: Meta) {
+        meta(context, widgetId)?.takeIf { it.complete && it.dir != meta.dir }?.let { write(prevFile(context, widgetId), it) }
+        write(metaFile(context, widgetId), meta)
+    }
+
+    fun markComplete(context: Context, widgetId: Int) {
+        meta(context, widgetId)?.let { write(metaFile(context, widgetId), it.copy(complete = true)) }
+    }
+
+    /** 今のものが描きかけなら、控えておいた全部そろった帯に戻す。戻したら true */
+    fun rollback(context: Context, widgetId: Int): Boolean {
+        val cur = meta(context, widgetId) ?: return false
+        if (cur.complete) return false
+        val prev = read(prevFile(context, widgetId)) ?: return false
+        if (!File(root(context, widgetId), prev.dir).isDirectory) return false
+        write(metaFile(context, widgetId), prev)
+        File(root(context, widgetId), cur.dir).deleteRecursively()
+        return true
+    }
+
+    fun meta(context: Context, widgetId: Int): Meta? = read(metaFile(context, widgetId))
+
     fun stripFile(context: Context, widgetId: Int, meta: Meta, index: Int) = File(root(context, widgetId), "${meta.dir}/$index.png")
 
-    /** 今のものと 1 つ前のもの（ホームアプリがまだ読んでいるかもしれない）を残して消す */
+    /** 今のものと、戻すために控えたものを残して消す */
     fun cleanup(context: Context, widgetId: Int) {
-        val current = meta(context, widgetId)?.dir
-        val dirs = root(context, widgetId).listFiles { f -> f.isDirectory }?.sortedByDescending { it.name } ?: return
-        dirs.filter { it.name != current }.drop(1).forEach { it.deleteRecursively() }
+        val keep = setOfNotNull(meta(context, widgetId)?.dir, read(prevFile(context, widgetId))?.dir)
+        root(context, widgetId).listFiles { f -> f.isDirectory }?.filter { it.name !in keep }?.forEach { it.deleteRecursively() }
     }
 
     fun delete(context: Context, widgetId: Int) {
@@ -97,8 +124,10 @@ private class StripFactory(private val context: Context, private val widgetId: I
     override fun getViewAt(position: Int): RemoteViews {
         val v = RemoteViews(context.packageName, R.layout.widget_strip)
         val m = meta ?: StripStore.meta(context, widgetId)?.also { meta = it } ?: return v
-        // まだ描けていない帯は、同じ形（幅:高さ＝8:1）の白い絵で場所だけ取っておく
-        val bmp = BitmapFactory.decodeFile(StripStore.stripFile(context, widgetId, m, position).path) ?: PLACEHOLDER
+        // まだ描けていない帯は、同じ形（幅:高さ＝STRIP_RATIO:1）の白い絵で場所だけ取っておく
+        // 送る量を半分にするため、色の細かさを落として読む（文字や表には十分）
+        val opts = BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 }
+        val bmp = BitmapFactory.decodeFile(StripStore.stripFile(context, widgetId, m, position).path, opts) ?: PLACEHOLDER
         v.setImageViewBitmap(R.id.strip_image, bmp)
         // タップでビューアを開く（中身は共通の intent。ここでは足すものはない）
         v.setOnClickFillInIntent(R.id.strip_root, Intent())
@@ -108,7 +137,7 @@ private class StripFactory(private val context: Context, private val widgetId: I
 
     companion object {
         private val PLACEHOLDER: android.graphics.Bitmap =
-            android.graphics.Bitmap.createBitmap(Widgets.STRIP_COLS, 1, android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Bitmap.createBitmap(Widgets.STRIP_RATIO, 1, android.graphics.Bitmap.Config.RGB_565)
                 .apply { eraseColor(android.graphics.Color.WHITE) }
     }
 }

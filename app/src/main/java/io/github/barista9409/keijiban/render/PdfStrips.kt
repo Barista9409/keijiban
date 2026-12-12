@@ -17,7 +17,7 @@ import kotlin.math.roundToInt
 object PdfStrips {
     class Result(val strips: Int, val stripH: Int, val width: Int, val startStrip: Int)
 
-    private const val MAX_STRIPS = 1500
+    private const val MAX_STRIPS = 3000
 
     suspend fun render(
         file: File, w: Int, stripH: Int, gapColor: Int, startPage: Int, dir: File,
@@ -43,12 +43,12 @@ object PdfStrips {
                 val result = Result(count, stripH, w, start.coerceAtMost(count - 1))
                 dir.mkdirs()
 
-                val starts = (0 until count step 8).toList()
+                val starts = (0 until count step 16).toList()
                 val first = starts.indexOfLast { it <= result.startStrip }.coerceAtLeast(0)
                 val priority = starts.subList(first, minOf(first + 2, starts.size))
                 val order = priority + starts.filter { it !in priority }
                 for ((n, s0) in order.withIndex()) {
-                    val rows = minOf(8, count - s0)
+                    val rows = minOf(16, count - s0)
                     val top = s0 * stripH
                     val chunk = Bitmap.createBitmap(w, rows * stripH, Bitmap.Config.ARGB_8888)
                     chunk.eraseColor(gapColor)
