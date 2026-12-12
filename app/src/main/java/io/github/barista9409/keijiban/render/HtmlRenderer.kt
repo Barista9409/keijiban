@@ -14,6 +14,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import io.github.barista9409.keijiban.data.Item
+import io.github.barista9409.keijiban.debug.DebugLog
 import io.github.barista9409.keijiban.data.SourceKind
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -284,7 +285,16 @@ object HtmlRenderer {
         onFirst: suspend (LongResult) -> Unit = {},
     ): LongResult? = mutex.withLock {
         withContext(Dispatchers.Main) {
-            withTimeoutOrNull(90_000) { longOnMain(context, item, file, w, stripH, scale, followViewer, dir, onFirst) }
+            val t0 = System.currentTimeMillis()
+            DebugLog.log("HTML 描画開始 item=${item.id.take(8)} w=$w stripH=$stripH scale=$scale follow=$followViewer")
+            val r = try {
+                withTimeoutOrNull(90_000) { longOnMain(context, item, file, w, stripH, scale, followViewer, dir, onFirst) }
+            } catch (e: Throwable) {
+                DebugLog.error("HTML 描画で例外", e)
+                throw e
+            }
+            DebugLog.log("HTML 描画終了 ${if (r == null) "失敗（時間切れか途中で中止）" else "成功 帯=${r.strips}"} ${System.currentTimeMillis() - t0}ms")
+            r
         }
     }
 
@@ -325,8 +335,13 @@ object HtmlRenderer {
                 web.loadUrl(pageUrl(item))
             }
             // 状態（タブ・開いた項目）を戻し、ビューアで見ていた位置を測る
-            val restored = JSONObject(unquote(web.js(restoreJs(item.viewState, "measure"))) ?: return@coroutineScope null)
-            val innerW = restored.optInt("w").takeIf { it > 0 } ?: return@coroutineScope null
+            DebugLog.log("  読み込み完了 lw=$lw")
+            val restored = JSONObject(unquote(web.js(restoreJs(item.viewState, "measure"))) ?: run {
+                DebugLog.log("  状態を戻す JavaScript が返事しなかった"); return@coroutineScope null
+            })
+            val innerW = restored.optInt("w").takeIf { it > 0 } ?: run {
+                DebugLog.log("  ページの幅が取れなかった"); return@coroutineScope null
+            }
             val physPerCss = lw.toFloat() / innerW
             val anchorCss = if (followViewer) restored.optInt("y") else 0
             delay(100)
@@ -345,6 +360,7 @@ object HtmlRenderer {
                 return h
             }
             val cssH = fitHeight()
+            DebugLog.log("  innerW=$innerW physPerCss=$physPerCss anchorCss=$anchorCss 中身の高さ=$cssH css (表示 ${web.height}px)")
             if (cssH <= 0) return@coroutineScope null
 
             // 描いて帯に切る（CHUNK 本ずつまとめて描く）。PNG にするのは別のスレッドで並べて行う
@@ -352,6 +368,7 @@ object HtmlRenderer {
             val count = ((cssH * outPerCss) / stripH).toInt().plus(1).coerceIn(1, MAX_STRIPS)
             fun stripOf(css: Int) = ((css * outPerCss) / stripH).toInt().coerceIn(0, count - 1)
             val result = LongResult(count, stripH, w, 1f / outPerCss, anchorStrip = stripOf(anchorCss))
+            DebugLog.log("  帯=$count 本 見ていた帯=${result.anchorStrip} dir=${dir.name}")
             dir.mkdirs()
             val k = w.toFloat() / lw
             // 見ていた所のまとまりと、その次から描く。ウィジェットに最初に見える部分
@@ -402,13 +419,17 @@ object HtmlRenderer {
                 val rows = minOf(CHUNK, count - start)
                 // 最初のまとまりは、描けるまで少し長めに待つ（大きさを変えた直後は、まだ描けていないことが多い）
                 val waits = if (n == 0) longArrayOf(300, 500, 800, 1200) else longArrayOf(300)
+                val tc = System.currentTimeMillis()
                 var chunk = drawChunk(start, rows)
+                var tries = 0
                 for (wait in waits) {
                     if (!hasUndrawn(chunk)) break
                     chunk.recycle()
                     delay(wait)
                     chunk = drawChunk(start, rows)
+                    tries++
                 }
+                DebugLog.log("  まとまり ${start}〜${start + rows - 1}: 描き直し $tries 回, 描けていない点 ${undrawnCount(chunk)}/289, 真っ白な点 ${whiteCount(chunk)}/289, ${System.currentTimeMillis() - tc}ms")
                 if (hasUndrawn(chunk)) {
                     // まだ描けていない：あとでもう一度描く。とりあえず白にして書いておく（白いまま残さないため、あとで上書き）
                     later += start
@@ -431,6 +452,7 @@ object HtmlRenderer {
                 for (start in again) {
                     val rows = minOf(CHUNK, count - start)
                     val chunk = drawChunk(start, rows)
+                    DebugLog.log("  描き直し ${round + 1} 回目 まとまり $start: 描けていない点 ${undrawnCount(chunk)}/289")
                     if (hasUndrawn(chunk)) {
                         later += start
                         if (round == 2) { whiten(chunk); save(start, rows, chunk) } else chunk.recycle()
@@ -452,13 +474,26 @@ object HtmlRenderer {
     private const val UNDRAWN = 0xFFFE01FD.toInt()
 
     /** 目印の色が残っている（まだ描けていない所がある）か。格子状に見る */
-    private fun hasUndrawn(bmp: Bitmap): Boolean {
+    private fun hasUndrawn(bmp: Bitmap): Boolean = undrawnCount(bmp) > 0
+
+    /** 格子状（17×17 点）に見て、真っ白な点の数（記録用） */
+    private fun whiteCount(bmp: Bitmap): Int {
+        var n = 0
+        for (i in 0..16) for (j in 0..16) {
+            if (bmp.getPixel((bmp.width - 1) * i / 16, (bmp.height - 1) * j / 16) == android.graphics.Color.WHITE) n++
+        }
+        return n
+    }
+
+    /** 格子状（17×17 点）に見て、目印の色が残っている点の数 */
+    private fun undrawnCount(bmp: Bitmap): Int {
+        var n = 0
         for (i in 0..16) for (j in 0..16) {
             val x = ((bmp.width - 1) * i / 16)
             val y = ((bmp.height - 1) * j / 16)
-            if (bmp.getPixel(x, y) == UNDRAWN) return true
+            if (bmp.getPixel(x, y) == UNDRAWN) n++
         }
-        return false
+        return n
     }
 
     private fun isBlank(bmp: Bitmap): Boolean {

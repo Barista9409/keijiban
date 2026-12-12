@@ -463,6 +463,13 @@ private fun SettingsScreen(onBack: () -> Unit) {
             }
             UpdateCard()
             if (!AppUpdater.supported) Text("（デバッグ版のため使えません）", style = MaterialTheme.typography.bodySmall)
+
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text("診断", style = MaterialTheme.typography.titleMedium)
+            Text("ウィジェットの表示がおかしいときに、原因を調べるための画面です。", style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = {
+                context.startActivity(Intent(context, io.github.barista9409.keijiban.debug.DiagnosticsActivity::class.java))
+            }) { Text("診断を開く") }
         }
     }
 }

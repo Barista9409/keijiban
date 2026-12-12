@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import io.github.barista9409.keijiban.R
+import io.github.barista9409.keijiban.debug.DebugLog
 import org.json.JSONObject
 import java.io.File
 
@@ -105,10 +106,16 @@ private class StripFactory(private val context: Context, private val widgetId: I
     // そのときは onDataSetChanged が呼ばれないので、作られたときにも帯の一覧を読む（読まないと空のリスト＝「読み込み中…」のままになる）
     override fun onCreate() {
         meta = StripStore.meta(context, widgetId)
+        DebugLog.log("リスト $widgetId 作成 dir=${meta?.dir} 帯=${meta?.count}")
     }
     override fun onDataSetChanged() {
         meta = StripStore.meta(context, widgetId)
+        missingLogged = 0
+        DebugLog.log("リスト $widgetId 読み直し dir=${meta?.dir} 帯=${meta?.count} そろい=${meta?.complete}")
     }
+
+    /** ファイルがなかった帯の記録は、読み直しごとに 5 件まで */
+    private var missingLogged = 0
     override fun onDestroy() {}
     override fun getCount(): Int {
         if (meta == null) meta = StripStore.meta(context, widgetId)
@@ -127,7 +134,10 @@ private class StripFactory(private val context: Context, private val widgetId: I
         // まだ描けていない帯は、同じ形（幅:高さ＝STRIP_RATIO:1）の白い絵で場所だけ取っておく
         // 送る量を半分にするため、色の細かさを落として読む（文字や表には十分）
         val opts = BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 }
-        val bmp = BitmapFactory.decodeFile(StripStore.stripFile(context, widgetId, m, position).path, opts) ?: PLACEHOLDER
+        val bmp = BitmapFactory.decodeFile(StripStore.stripFile(context, widgetId, m, position).path, opts) ?: run {
+            if (missingLogged++ < 5) DebugLog.log("リスト $widgetId 帯 $position の絵がない dir=${m.dir}")
+            PLACEHOLDER
+        }
         v.setImageViewBitmap(R.id.strip_image, bmp)
         // タップでビューアを開く（中身は共通の intent。ここでは足すものはない）
         v.setOnClickFillInIntent(R.id.strip_root, Intent())

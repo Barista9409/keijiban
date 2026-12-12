@@ -35,6 +35,10 @@
             android:theme="@style/Theme.Keijiban.Viewer" />
 
         <activity
+            android:name=".debug.DiagnosticsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".ui.ConfigureActivity"
             android:exported="true"
             android:excludeFromRecents="true"

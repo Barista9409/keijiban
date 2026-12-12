@@ -20,6 +20,7 @@ import io.github.barista9409.keijiban.data.FitMode
 import io.github.barista9409.keijiban.data.Item
 import io.github.barista9409.keijiban.data.Store
 import io.github.barista9409.keijiban.data.WidgetConfig
+import io.github.barista9409.keijiban.debug.DebugLog
 import io.github.barista9409.keijiban.render.DocRenderer
 import io.github.barista9409.keijiban.render.HtmlRenderer
 import io.github.barista9409.keijiban.render.PdfStrips
@@ -92,6 +93,17 @@ object Widgets {
         return allIds(context).filter { state.widget(it)?.itemId == itemId }.toIntArray()
     }
 
+    /** スクロールできるリストのウィジェット（HTML・PDF）を全部描き直す（定期的な描き直し用） */
+    suspend fun redrawLists(context: Context) {
+        val state = Store.get(context).current()
+        val ids = allIds(context).filter { id ->
+            val type = state.item(state.widget(id)?.itemId)?.type
+            type == DocType.HTML || type == DocType.PDF
+        }
+        DebugLog.log("定期的な描き直し ウィジェット ${ids.joinToString()}")
+        for (id in ids) render(context, id)
+    }
+
     /** 全部、または指定した掲示物を貼っているウィジェットを描き直す */
     fun refresh(context: Context, itemId: String? = null) {
         val ids = if (itemId == null) allIds(context) else idsShowing(context, itemId)
@@ -130,6 +142,7 @@ object Widgets {
             }
         } catch (e: Throwable) {
             Log.w(TAG, "render failed", e)
+            DebugLog.error("ウィジェット $widgetId 描画で例外", e)
             showFailure(context, widgetId, item)
         }
     }
@@ -216,11 +229,13 @@ object Widgets {
     ) {
         val manager = AppWidgetManager.getInstance(context)
         StripStore.commit(context, widgetId, meta)
+        DebugLog.log("ウィジェット $widgetId に出す dir=${meta.dir} 帯=${meta.count} 位置=$position")
         val layout = if (rounded(config)) R.layout.widget_html_rounded else R.layout.widget_html
         val views = RemoteViews(context.packageName, layout)
         val service = Intent(context, StripService::class.java)
             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-            .setData(Uri.parse("keijiban://strips/$widgetId"))
+            // 描き直すたびに別の受け取り口にする。同じだとホームアプリが前に覚えた絵（白い帯など）を使い続けることがある
+            .setData(Uri.parse("keijiban://strips/$widgetId/${meta.dir}"))
         @Suppress("DEPRECATION")
         views.setRemoteAdapter(R.id.html_list, service)
         views.setEmptyView(R.id.html_list, R.id.html_empty)
@@ -254,6 +269,7 @@ object Widgets {
     /** 帯を描き終えたあと：全部そろったと記録し、描き足した帯を読み込み直させ、古い帯を消す */
     private fun finishList(context: Context, widgetId: Int) {
         StripStore.markComplete(context, widgetId)
+        DebugLog.log("ウィジェット $widgetId 帯がそろった dir=${StripStore.meta(context, widgetId)?.dir}")
         AppWidgetManager.getInstance(context).notifyAppWidgetViewDataChanged(widgetId, R.id.html_list)
         StripStore.cleanup(context, widgetId)
     }
@@ -263,7 +279,9 @@ object Widgets {
      * それもなければ、前に描けた表示を残すか案内を出す
      */
     private fun failList(context: Context, widgetId: Int, item: Item, dir: java.io.File) {
+        DebugLog.log("ウィジェット $widgetId 描けなかった dir=${dir.name} 今=${StripStore.meta(context, widgetId)?.dir}")
         if (StripStore.rollback(context, widgetId)) {
+            DebugLog.log("  前の帯に戻した → ${StripStore.meta(context, widgetId)?.dir}")
             AppWidgetManager.getInstance(context).notifyAppWidgetViewDataChanged(widgetId, R.id.html_list)
         } else if (StripStore.meta(context, widgetId)?.dir != dir.name) {
             showFailure(context, widgetId, item)
@@ -299,6 +317,7 @@ object Widgets {
     /** PDF：全ページを縦に並べた帯のリスト。設定の「最初に出すページ」から出す */
     private suspend fun renderPdf(context: Context, widgetId: Int, config: WidgetConfig, item: Item) {
         val (w, stripH) = listSize(context, widgetId)
+        DebugLog.log("PDF 描画開始 ウィジェット $widgetId w=$w stripH=$stripH")
         val dir = StripStore.newDir(context, widgetId)
         val background = config.background.argb
         val result = PdfStrips.render(

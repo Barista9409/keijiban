@@ -71,3 +71,25 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         return Result.success()
     }
 }
+
+/**
+ * ウィジェットの定期的な描き直し（1 時間ごと）。
+ * 描画やホームアプリへの受け渡しがうまくいかず表示が崩れても、そのままにならないように
+ */
+object WidgetRedraw {
+    private const val WORK_NAME = "widget-redraw"
+
+    fun schedule(context: Context) {
+        val request = PeriodicWorkRequestBuilder<WidgetRedrawWorker>(1, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build())
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+    }
+}
+
+class WidgetRedrawWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        Widgets.redrawLists(applicationContext)
+        return Result.success()
+    }
+}
