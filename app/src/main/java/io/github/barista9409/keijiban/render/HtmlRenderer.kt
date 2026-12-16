@@ -259,12 +259,50 @@ object HtmlRenderer {
   });
 })()"""
 
-    /** 中身の高さ（CSS px）。表示の高さに引っぱられないように、body の下端で測る */
+    /**
+     * 内側でスクロールする枠（html・body の高さを画面に固定して、中の div だけスクロールさせる Web ページに多い）を、
+     * 中身の高さまで伸ばす。こうしないと最初の 1 画面分しか描けない。伸ばした数を返す
+     */
+    private const val UNSCROLL_JS = """
+(function(){
+  var n=0;
+  [document.documentElement, document.body].forEach(function(e){
+    if(!e) return;
+    var s=getComputedStyle(e);
+    if(s.overflowY!='visible'||s.overflow!='visible'){ e.style.setProperty('overflow','visible','important'); n++; }
+    e.style.setProperty('height','auto','important');
+    e.style.setProperty('max-height','none','important');
+  });
+  if(!document.body) return n;
+  document.body.querySelectorAll('*').forEach(function(e){
+    var s=getComputedStyle(e);
+    if(s.overflowY!='auto'&&s.overflowY!='scroll') return;
+    if(e.clientHeight<80||e.scrollHeight<=e.clientHeight+4) return;
+    e.style.setProperty('overflow-y','visible','important');
+    e.style.setProperty('height','auto','important');
+    e.style.setProperty('max-height','none','important');
+    n++;
+  });
+  return n;
+})()"""
+
+    /**
+     * 中身の高さ（CSS px）。表示の高さに引っぱられないように、body の下端で測る。
+     * body からはみ出した中身（高さを固定した body の外に出た要素）があれば、その下端まで
+     */
     private const val CONTENT_HEIGHT_JS = """
 (function(){
   var b=document.body; if(!b) return document.documentElement.scrollHeight;
   var r=b.getBoundingClientRect(), m=parseFloat(getComputedStyle(b).marginBottom)||0;
   var h=Math.ceil(r.bottom+scrollY+m);
+  var all=b.querySelectorAll('*');
+  if(all.length<20000) for(var i=0;i<all.length;i++){
+    var e=all[i];
+    // 隠れている要素と、画面に固定された要素（見出しやボタン）は数えない
+    if(e.offsetParent===null||getComputedStyle(e).position=='fixed') continue;
+    var bt=e.getBoundingClientRect().bottom+scrollY;
+    if(bt>h) h=Math.ceil(bt);
+  }
   return h>50 ? h : document.documentElement.scrollHeight;
 })()"""
 
@@ -344,13 +382,17 @@ object HtmlRenderer {
             }
             val physPerCss = lw.toFloat() / innerW
             val anchorCss = if (followViewer) restored.optInt("y") else 0
-            delay(100)
+            // URL から取り込んだ Web ページは、読み込みのあとに中身を組み立てることが多いので少し待つ
+            delay(if (item.sourceKind == SourceKind.URL) 800 else 100)
             web.js(UNSTICK_JS)
+            val unscrolled = web.js(UNSCROLL_JS)
+            if (unscrolled != null && unscrolled != "0") DebugLog.log("  内側でスクロールする枠を伸ばした: $unscrolled")
 
             // 表示の高さを中身の高さに合わせる（中身が変わらなくなるまで）
             suspend fun fitHeight(): Int {
                 var h = 0
                 repeat(4) {
+                    web.js(UNSCROLL_JS) // 高さを変えると枠が組み直されることがある
                     val now = web.js(CONTENT_HEIGHT_JS)?.toFloatOrNull()?.roundToInt()?.coerceIn(1, MAX_CSS_HEIGHT) ?: return h
                     if (now == h) return h
                     h = now

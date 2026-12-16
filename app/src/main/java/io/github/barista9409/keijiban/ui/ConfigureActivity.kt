@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -149,6 +150,14 @@ private fun ConfigureScreen(widgetId: Int, aspect: Float, widgetWidthDp: Int, on
                             Thumbnail(item, 48.dp)
                             Spacer(Modifier.width(12.dp))
                             Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            var deleting by remember { mutableStateOf(false) }
+                            IconButton(onClick = { deleting = true }) { Icon(Icons.Filled.Delete, "削除") }
+                            if (deleting) {
+                                DeleteItemDialog(item, state.widgetsFor(item.id).size) {
+                                    deleting = false
+                                    if (store.current().item(item.id) == null && config.itemId == item.id) config = config.copy(itemId = null)
+                                }
+                            }
                         }
                     }
                 }

@@ -162,6 +162,48 @@ private fun UrlDialog(initial: String?, onDismiss: () -> Unit, onOk: (String) ->
     )
 }
 
+/**
+ * 掲示物を消す。貼っていたウィジェットは空になる（タップで選び直せる）。
+ * 端末のファイルは消さず、読む許可だけ返す
+ */
+fun deleteItems(context: android.content.Context, ids: Collection<String>) {
+    val store = Store.get(context)
+    ids.forEach { id ->
+        val item = store.current().item(id) ?: return@forEach
+        if (item.sourceKind == io.github.barista9409.keijiban.data.SourceKind.DOCUMENT) {
+            try {
+                context.contentResolver.releasePersistableUriPermission(
+                    android.net.Uri.parse(item.source), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            } catch (e: Exception) {
+            }
+        }
+        store.removeItem(id)
+    }
+    Widgets.refresh(context)
+}
+
+/** 掲示物を消す前の確認 */
+@Composable
+fun DeleteItemDialog(item: Item, widgetCount: Int, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("「${item.title}」を削除しますか？") },
+        text = {
+            Text(
+                (if (widgetCount > 0) "貼っているウィジェット（$widgetCount 個）は空になります。" else "") +
+                    when (item.sourceKind) {
+                        io.github.barista9409.keijiban.data.SourceKind.URL -> "元の Web ページには影響しません。"
+                        else -> "元のファイルは消えません。"
+                    },
+            )
+        },
+        confirmButton = { TextButton(onClick = { deleteItems(context, listOf(item.id)); onDismiss() }) { Text("削除") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("やめる") } },
+    )
+}
+
 /** 掲示物の小さな見本 */
 @Composable
 fun Thumbnail(item: Item, size: Dp, modifier: Modifier = Modifier) {

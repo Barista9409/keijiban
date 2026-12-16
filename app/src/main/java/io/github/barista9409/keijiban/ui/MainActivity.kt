@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -148,6 +149,8 @@ private fun MainScreen(sharedUrl: String?, onSharedTaken: () -> Unit) {
     var showSettings by remember { mutableStateOf(false) }
     var addMenu by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
+    var topMenu by remember { mutableStateOf(false) }
+    var deletingUnused by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // 取り込めたら、そのままホーム画面に置くか聞く（やめても一覧に残り、あとで「ホーム画面に置く」やウィジェットの設定で選べる）
     val picker = rememberSourcePicker { item -> pinWidget(context, item) }
@@ -205,6 +208,15 @@ private fun MainScreen(sharedUrl: String?, onSharedTaken: () -> Unit) {
                         }
                     }) { Icon(Icons.Filled.Refresh, "すべて更新") }
                     IconButton(onClick = { showSettings = true }) { Icon(Icons.Filled.Settings, "設定") }
+                    Box {
+                        IconButton(onClick = { topMenu = true }) { Icon(Icons.Filled.MoreVert, "メニュー") }
+                        DropdownMenu(expanded = topMenu, onDismissRequest = { topMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("ウィジェットに貼っていないものを削除") },
+                                onClick = { topMenu = false; deletingUnused = true },
+                            )
+                        }
+                    }
                 },
             )
         },
@@ -222,6 +234,29 @@ private fun MainScreen(sharedUrl: String?, onSharedTaken: () -> Unit) {
             }
         },
     ) { padding ->
+        if (deletingUnused) {
+            val unused = state.items.filter { state.widgetsFor(it.id).isEmpty() }
+            AlertDialog(
+                onDismissRequest = { deletingUnused = false },
+                title = { Text(if (unused.isEmpty()) "削除するものはありません" else "${unused.size} 件を削除しますか？") },
+                text = {
+                    Text(
+                        if (unused.isEmpty()) "どれもウィジェットに貼ってあります。" else
+                            unused.joinToString("\n") { "・${it.title}" } + "\n\n元のファイルや Web ページは消えません。",
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        deletingUnused = false
+                        if (unused.isNotEmpty()) {
+                            deleteItems(context, unused.map { it.id })
+                            Toast.makeText(context, "${unused.size} 件を削除しました", Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text(if (unused.isEmpty()) "OK" else "削除") }
+                },
+                dismissButton = if (unused.isEmpty()) null else ({ TextButton(onClick = { deletingUnused = false }) { Text("やめる") } }),
+            )
+        }
         LazyColumn(
             contentPadding = PaddingValues(
                 start = 16.dp, end = 16.dp,
@@ -293,6 +328,7 @@ private fun ItemCard(item: Item, widgetCount: Int) {
                 item.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
             }
+            IconButton(onClick = { deleting = true }) { Icon(Icons.Filled.Delete, "削除") }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "メニュー") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -338,21 +374,7 @@ private fun ItemCard(item: Item, widgetCount: Int) {
             dismissButton = { TextButton(onClick = { renaming = false }) { Text("やめる") } },
         )
     }
-    if (deleting) {
-        AlertDialog(
-            onDismissRequest = { deleting = false },
-            title = { Text("「${item.title}」を削除しますか？") },
-            text = { Text(if (widgetCount > 0) "貼っているウィジェット（$widgetCount 個）は空になります。" else "元のファイルは消えません。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleting = false
-                    store.removeItem(item.id)
-                    Widgets.refresh(context)
-                }) { Text("削除") }
-            },
-            dismissButton = { TextButton(onClick = { deleting = false }) { Text("やめる") } },
-        )
-    }
+    if (deleting) DeleteItemDialog(item, widgetCount) { deleting = false }
 }
 
 /** ホーム画面にウィジェットを置くよう頼む（置けたら、この掲示物を割り当てる） */
