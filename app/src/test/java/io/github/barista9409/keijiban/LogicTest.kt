@@ -25,6 +25,21 @@ class LogicTest {
         assertEquals("https://example.com/a.pdf", Sources.normalizeUrl("https://example.com/a.pdf"))
     }
 
+    @Test fun urlFromText() {
+        assertEquals("https://example.com/a?b=1", Sources.extractUrl("https://example.com/a?b=1"))
+        assertEquals("https://example.com/page", Sources.extractUrl("お知らせ - 例のサイト https://example.com/page"))
+        assertEquals("http://example.com/x", Sources.extractUrl("見て（http://example.com/x）"))
+        assertEquals("https://example.com/news", Sources.extractUrl("  example.com/news "))
+        assertEquals(null, Sources.extractUrl("ただの文"))
+        assertEquals(null, Sources.extractUrl(""))
+    }
+
+    @Test fun titleFromHtml() {
+        assertEquals("お知らせ & 予定", Sources.titleFromHtml("<html><head><TITLE>\n お知らせ &amp; 予定 </title>"))
+        assertEquals(null, Sources.titleFromHtml("<html><title> </title>"))
+        assertEquals(null, Sources.titleFromHtml("<html>"))
+    }
+
     @Test fun pdfSignature() {
         val head = "\n\n%PDF-1.7\n".toByteArray()
         assertTrue(Sources.looksLikePdf(head, head.size))

@@ -51,12 +51,12 @@ object Sources {
     /** URL から新しい掲示物を作る */
     suspend fun importUrl(context: Context, rawUrl: String, replaceId: String? = null): Item =
         withContext(Dispatchers.IO) {
-            val url = normalizeUrl(rawUrl.trim())
+            val url = normalizeUrl(extractUrl(rawUrl) ?: throw IOException("URL が読み取れません"))
             val res = download(context, url, null, null)
             val fetched = res.file ?: throw IOException("ダウンロードできませんでした")
             commit(
                 context, fetched, replaceId,
-                title = res.fileName?.substringBeforeLast('.') ?: titleFromUrl(url),
+                title = res.fileName?.substringBeforeLast('.') ?: htmlTitle(fetched.file) ?: titleFromUrl(url),
                 kind = SourceKind.URL, source = url,
                 etag = res.etag, lastModified = res.lastModified,
             )
@@ -281,6 +281,39 @@ object Sources {
             return "https://docs.google.com/$kind/d/$id/export?format=pdf"
         }
         return url
+    }
+
+    /**
+     * 入力や共有された文字から URL を取り出す。「題名 https://…」のような共有の文でもよい。
+     * http(s):// がなければ、ドメインらしいもの（example.com/…）に https:// を付ける。取り出せなければ null
+     */
+    fun extractUrl(text: String): String? {
+        // URL は ASCII の文字だけ（日本語の括弧や句点が続いていても、そこで切る）
+        Regex("""https?://[\x21-\x7E]+""", RegexOption.IGNORE_CASE).find(text)?.let { return it.value.trimEnd('.', ',', ')', ']', '"', '\'') }
+        val t = text.trim()
+        if (t.isEmpty() || t.any { it.isWhitespace() }) return null
+        return if (Regex("""^[\w-]+(\.[\w-]+)+(:\d+)?(/.*)?$""").matches(t)) "https://$t" else null
+    }
+
+    /** HTML の <title> を読む（先頭 64KB まで）。ないか空なら null */
+    fun htmlTitle(file: File): String? = try {
+        val head = file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            var n = 0
+            while (n < buf.size) { val r = input.read(buf, n, buf.size - n); if (r < 0) break; n += r }
+            String(buf, 0, n, Charsets.UTF_8)
+        }
+        titleFromHtml(head)
+    } catch (e: Exception) {
+        null
+    }
+
+    fun titleFromHtml(html: String): String? {
+        val raw = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .find(html)?.groupValues?.get(1) ?: return null
+        val t = raw.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+            .replace("&#39;", "'").replace("&nbsp;", " ").replace(Regex("""\s+"""), " ").trim()
+        return t.take(80).ifBlank { null }
     }
 
     fun titleFromUrl(url: String): String {

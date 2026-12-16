@@ -72,11 +72,12 @@ fun KeijibanTheme(content: @Composable () -> Unit) {
 
 /**
  * 掲示物を選ぶ・取り込むための部品。
- * pickFile() でファイル選択、askUrl() で URL 入力を出す。取り込めたら onImported が呼ばれる。
+ * pickFile() でファイル選択、askUrl() で URL 入力を出す（askUrlWith は入力欄に URL を入れた状態で出す）。取り込めたら onImported が呼ばれる。
  */
 class SourcePickerState internal constructor(
     val pickFile: () -> Unit,
     val askUrl: () -> Unit,
+    val askUrlWith: (String) -> Unit,
     val busy: Boolean,
 )
 
@@ -86,6 +87,7 @@ fun rememberSourcePicker(replaceId: String? = null, onImported: (Item) -> Unit):
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var urlDialog by remember { mutableStateOf(false) }
+    var urlInitial by remember { mutableStateOf<String?>(null) }
 
     fun run(block: suspend () -> Item) {
         busy = true
@@ -108,6 +110,7 @@ fun rememberSourcePicker(replaceId: String? = null, onImported: (Item) -> Unit):
 
     if (urlDialog) {
         UrlDialog(
+            initial = urlInitial,
             onDismiss = { urlDialog = false },
             onOk = { url -> urlDialog = false; run { Sources.importUrl(context, url, replaceId) } },
         )
@@ -122,14 +125,16 @@ fun rememberSourcePicker(replaceId: String? = null, onImported: (Item) -> Unit):
     }
     return SourcePickerState(
         pickFile = { launcher.launch(arrayOf("image/*", "application/pdf", "text/html")) },
-        askUrl = { urlDialog = true },
+        askUrl = { urlInitial = null; urlDialog = true },
+        askUrlWith = { urlInitial = it; urlDialog = true },
         busy = busy,
     )
 }
 
 @Composable
-private fun UrlDialog(onDismiss: () -> Unit, onOk: (String) -> Unit) {
-    var text by remember { mutableStateOf("") }
+private fun UrlDialog(initial: String?, onDismiss: () -> Unit, onOk: (String) -> Unit) {
+    var text by remember { mutableStateOf(initial.orEmpty()) }
+    val url = Sources.extractUrl(text)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("URL から貼る") },
@@ -143,14 +148,15 @@ private fun UrlDialog(onDismiss: () -> Unit, onOk: (String) -> Unit) {
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "写真・PDF・HTML の URL のほか、Google ドライブ・スプレッドシート・ドキュメントの共有リンクも使えます。" +
-                        "共有を「リンクを知っている全員」にしておいてください。元が更新されると、こちらも自動で新しくなります。",
+                    "Web ページ・写真・PDF の URL のほか、Google ドライブ・スプレッドシート・ドキュメントの共有リンクも使えます" +
+                        "（共有を「リンクを知っている全員」にしておいてください）。元が更新されると、こちらも自動で新しくなります。\n" +
+                        "ブラウザで開いているページは、ブラウザの「共有」から「掲示板」を選んでも貼れます。",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
         },
         confirmButton = {
-            TextButton(enabled = text.startsWith("http"), onClick = { onOk(text.trim()) }) { Text("貼る") }
+            TextButton(enabled = url != null, onClick = { url?.let(onOk) }) { Text("貼る") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("やめる") } },
     )

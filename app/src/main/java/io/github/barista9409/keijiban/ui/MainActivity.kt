@@ -86,16 +86,36 @@ import io.github.barista9409.keijiban.work.Refresher
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    /** ブラウザなどの「共有」で受け取った文（URL 入りのはず）。受け取ったら URL の入力を出す */
+    private val shared = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) startUpdateIfAsked(intent)
-        setContent { KeijibanTheme { MainScreen() } }
+        if (savedInstanceState == null) {
+            startUpdateIfAsked(intent)
+            takeShared(intent)
+        }
+        setContent { KeijibanTheme { MainScreen(shared.value) { shared.value = null } } }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         startUpdateIfAsked(intent)
+        takeShared(intent)
+    }
+
+    private fun takeShared(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: return
+        val url = io.github.barista9409.keijiban.data.Sources.extractUrl(text)
+        if (url == null) {
+            Toast.makeText(this, "共有された中に URL がありませんでした", Toast.LENGTH_LONG).show()
+        } else {
+            shared.value = url
+        }
+        intent.action = Intent.ACTION_MAIN // 画面を回したときなどに、もう一度受け取らない
     }
 
     override fun onResume() {
@@ -121,7 +141,7 @@ private var lastAutoCheck = 0L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainScreen() {
+private fun MainScreen(sharedUrl: String?, onSharedTaken: () -> Unit) {
     val context = LocalContext.current
     val store = remember { Store.get(context) }
     val state by store.state.collectAsState()
@@ -129,7 +149,14 @@ private fun MainScreen() {
     var addMenu by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val picker = rememberSourcePicker { }
+    // 取り込めたら、そのままホーム画面に置くか聞く（やめても一覧に残り、あとで「ホーム画面に置く」やウィジェットの設定で選べる）
+    val picker = rememberSourcePicker { item -> pinWidget(context, item) }
+    LaunchedEffect(sharedUrl) {
+        if (sharedUrl != null) {
+            picker.askUrlWith(sharedUrl)
+            onSharedTaken()
+        }
+    }
 
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
